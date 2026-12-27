@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="packaging/hyprkontrol.svg" width="96" alt="">
+<img src="packaging/settico.svg" width="96" alt="">
 
-# HyprKontrol
+# Settico
 
 **A native settings application for CachyOS on Hyprland, written in Rust.**
 
@@ -22,7 +22,7 @@ Every colour, font and corner can be themed.
 
 Hyprland is a compositor and does not come with a settings application. There are
 good editors for its own options, but sound, networks, power, displays, kernels
-and the rest of the system each live in a different tool or file. HyprKontrol puts all
+and the rest of the system each live in a different tool or file. Settico puts all
 of it in one window, uses the tools you already have, and never hides what it
 does.
 
@@ -106,8 +106,8 @@ Controls your hardware lacks are shown disabled, with the reason.
 You need a Rust toolchain, version 1.88 or newer.
 
 ```sh
-git clone https://github.com/lebelokamogelo/HyprKontrol.git
-cd HyprKontrol
+git clone https://github.com/lebelokamogelo/settico.git
+cd settico
 make build
 sudo make install
 ```
@@ -118,8 +118,8 @@ This installs the program, a desktop entry and an icon below `/usr/local`. Use
 Open a panel directly by naming it, which is handy for keybindings:
 
 ```sh
-hyprkontrol sound
-hyprkontrol --list
+settico sound
+settico --list
 ```
 
 Panels use whatever is installed. Nothing below is required to start the
@@ -167,12 +167,12 @@ on_accent = "#241000"
 card_radius = 8
 ```
 
-Save it in `~/.config/hyprkontrol/themes/` and it appears in the Theme panel.
+Save it in `~/.config/settico/themes/` and it appears in the Theme panel.
 Saved edits show within a second or two. Colours accept an alpha channel, so
 Hyprland's blur can show through.
 
 ```sh
-hyprkontrol --check-theme ember.toml
+settico --check-theme ember.toml
 ```
 
 [Writing a theme](docs/THEMES.md) documents every value.

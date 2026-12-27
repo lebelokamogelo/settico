@@ -24,6 +24,8 @@ pub struct Data {
 pub struct State {
     data: Option<Data>,
     limit: Option<f32>,
+    /// The slider is held, and what is read meanwhile must not move it.
+    dragging: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -185,7 +187,9 @@ impl Panel for State {
         match message {
             Message::Loaded(data) => {
                 self.data = Some(*data);
-                self.limit = None;
+                if !self.dragging {
+                    self.limit = None;
+                }
                 Effect::none()
             }
             Message::Profile(name) => match &self.data {
@@ -195,12 +199,16 @@ impl Panel for State {
             Message::BatteryAware(on) => Effect::change(power::set_battery_aware(on)),
             Message::Limit(value) => {
                 self.limit = Some(value);
+                self.dragging = true;
                 Effect::none()
             }
-            Message::SaveLimit(path, before) => match self.limit {
-                Some(value) => Effect::change(power::set_limit(&path, before, value as u8)),
-                None => Effect::none(),
-            },
+            Message::SaveLimit(path, before) => {
+                self.dragging = false;
+                match self.limit {
+                    Some(value) => Effect::change(power::set_limit(&path, before, value as u8)),
+                    None => Effect::none(),
+                }
+            }
             Message::Idle(stage, seconds) => match self.data.as_ref().and_then(|d| d.idle.as_ref())
             {
                 Some(text) => Effect::change(idle::set(text, stage, seconds)),
@@ -259,6 +267,17 @@ mod tests {
         assert_eq!(Delay(Some(95)).to_string(), "After 95 s");
         assert_eq!(Delay(Some(7200)).to_string(), "After 2 h");
         assert_eq!(delays(None).last(), Some(&Delay(None)));
+    }
+
+    #[test]
+    fn a_reload_does_not_drop_a_limit_that_is_being_dragged() {
+        let mut state = State::default();
+        let _ = state.update(Message::Limit(80.0));
+        let _ = state.update(Message::Loaded(Box::default()));
+        let saved = state.update(Message::SaveLimit("/tmp/limit".into(), 100));
+        assert!(saved.change.is_some());
+        let _ = state.update(Message::Loaded(Box::default()));
+        assert_eq!(state.limit, None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Square corners, tight rows and a monospaced interface.
 name = "Terminal"
-author = "HyprKontrol"
+author = "Settico"
 base = "cachyos-dark"
 
 [colors]

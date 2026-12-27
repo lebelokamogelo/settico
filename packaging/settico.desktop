@@ -1,28 +1,28 @@
 [Desktop Entry]
 Type=Application
-Name=HyprKontrol
+Name=Settico
 GenericName=System Settings
 Comment=System settings for CachyOS on Hyprland
-Exec=hyprkontrol
-Icon=hyprkontrol
+Exec=settico
+Icon=settico
 Terminal=false
 Categories=Settings;DesktopSettings;
 Keywords=preferences;control;panel;wifi;sound;display;power;theme;
-StartupWMClass=hyprkontrol
+StartupWMClass=settico
 Actions=network;sound;displays;theme;
 
 [Desktop Action network]
 Name=Network
-Exec=hyprkontrol network
+Exec=settico network
 
 [Desktop Action sound]
 Name=Sound
-Exec=hyprkontrol sound
+Exec=settico sound
 
 [Desktop Action displays]
 Name=Displays
-Exec=hyprkontrol displays
+Exec=settico displays
 
 [Desktop Action theme]
 Name=Theme
-Exec=hyprkontrol theme
+Exec=settico theme

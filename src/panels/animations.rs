@@ -1,17 +1,23 @@
+use std::collections::BTreeSet;
+
 use iced::Task;
 use iced::widget::column;
 
 use super::options::{OptionMessage, Options};
 use super::{Effect, Panel};
+use crate::icon::Icon;
 use crate::sys::hypr::{self, Animated, Animation, Edit, Store};
 use crate::sys::{Change, Op, Result};
-use crate::ui::{Element, Ui};
+use crate::theme::Tone;
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 const KEYS: &[&str] = &["animations.enabled"];
 
+const GLOBAL: &str = "global";
+
 /// The leaves worth a control. The rest inherit from these.
 const LEAVES: [(&str, &str); 8] = [
-    ("global", "Everything"),
+    (GLOBAL, "Everything"),
     ("windowsIn", "Opening windows"),
     ("windowsOut", "Closing windows"),
     ("windowsMove", "Moving windows"),
@@ -34,13 +40,17 @@ pub struct State {
     options: Options,
     animations: Option<Result<(Vec<Animated>, Vec<String>)>>,
     dragging: Option<(&'static str, f32)>,
+    editing: Option<&'static str>,
+    /// Leaves that are set here and not in the user's own files.
+    stored: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Option(OptionMessage),
     Loaded(Result<(Vec<Animated>, Vec<String>)>),
-    Customise(&'static str, bool),
+    Edit(&'static str),
+    Reset(&'static str),
     Speed(&'static str, f32),
     SaveSpeed,
     Curve(&'static str, String),
@@ -62,7 +72,7 @@ impl State {
         if own.overridden {
             return Some(own.spec.clone());
         }
-        self.find("global").map(|global| global.spec.clone())
+        self.find(GLOBAL).map(|global| global.spec.clone())
     }
 
     fn set(&self, leaf: &str, edit: impl FnOnce(&mut Animation)) -> Effect<Message> {
@@ -80,62 +90,35 @@ impl State {
         )
     }
 
-    fn leaf<'a>(
-        &'a self,
-        ui: Ui<'a>,
-        (leaf, label): (&'static str, &'static str),
-        curves: &'a [String],
-    ) -> Option<Element<'a, Message>> {
-        let own = self.find(leaf)?;
-        let is_global = leaf == "global";
-        let custom = own.overridden || is_global;
-        let spec = self.effective(leaf)?;
-        let header = if is_global {
-            ui.row(label, "", ui.switch(spec.enabled, Some(move |on| Message::Enabled(leaf, on))))
-        } else {
-            ui.toggle(
-                label,
-                if custom { "" } else { "Same as everything" },
-                custom && spec.enabled,
-                Some(move |on| Message::Customise(leaf, on)),
-            )
-        };
-        if !custom || !spec.enabled {
-            return Some(header);
+    /// The state of a leaf in a few words.
+    fn describe(&self, leaf: &str) -> String {
+        let Some(own) = self.find(leaf) else { return String::new() };
+        if !own.overridden && leaf != GLOBAL {
+            return "Same as everything".to_owned();
         }
-        let speed = match self.dragging {
-            Some((dragged, speed)) if dragged == leaf => speed,
-            _ => spec.speed,
-        };
-        let mut body = column![
-            header,
-            ui.slide(
-                "Duration",
-                0.5..=15.0,
-                0.5,
-                speed,
-                // Hyprland counts in tenths of a second.
-                format!("{:.0} ms", speed * 100.0),
-                move |value| Message::Speed(leaf, value),
-                Message::SaveSpeed,
-            ),
-            ui.row(
-                "Curve",
-                "",
-                ui.pick(curves.to_vec(), Some(spec.bezier.clone()), move |curve| {
-                    Message::Curve(leaf, curve)
-                }),
-            ),
-        ];
-        if !is_global {
-            body = body.push(ui.row(
-                "Style",
-                "",
-                ui.choose(&STYLES, &spec.style, move |style| Message::Style(leaf, style)),
-            ));
+        if !own.spec.enabled {
+            return "Off".to_owned();
         }
-        Some(body.into())
+        format!("{}, {}", duration(own.spec.speed), own.spec.bezier)
     }
+
+    fn rows<'a>(&self, ui: Ui<'a>, leaves: &[(&'static str, &'static str)]) -> Element<'a, Message> {
+        let rows = leaves
+            .iter()
+            .filter(|(leaf, _)| self.find(leaf).is_some())
+            .map(|(leaf, label)| {
+                let on = self.effective(leaf).is_some_and(|spec| spec.enabled);
+                let tone = if on { Tone::Accent } else { Tone::Mute };
+                ui.link(Icon::Wave, tone, *label, self.describe(leaf), Message::Edit(leaf))
+            })
+            .collect();
+        ui.group("", rows)
+    }
+}
+
+/// Hyprland counts in tenths of a second.
+fn duration(speed: f32) -> String {
+    format!("{:.0} ms", speed * 100.0)
 }
 
 impl Panel for State {
@@ -153,11 +136,22 @@ impl Panel for State {
             Message::Option(message) => self.options.update(message).map(Message::Option),
             Message::Loaded(animations) => {
                 self.animations = Some(animations);
+                self.stored = Store::load().animations.into_keys().collect();
                 Effect::none()
             }
-            Message::Customise(leaf, on) | Message::Enabled(leaf, on) => {
-                self.set(leaf, |spec| spec.enabled = on)
+            Message::Edit(leaf) => {
+                self.editing = Some(leaf);
+                Effect::none()
             }
+            Message::Reset(leaf) => {
+                let Some(before) = self.effective(leaf) else { return Effect::none() };
+                let leaf = leaf.to_owned();
+                Effect::change(
+                    Change::new(Op::Hypr(vec![Edit::ResetAnimation(leaf.clone(), before.clone())]))
+                        .undo(Op::Hypr(vec![Edit::Animate(leaf, before)])),
+                )
+            }
+            Message::Enabled(leaf, on) => self.set(leaf, |spec| spec.enabled = on),
             Message::Speed(leaf, speed) => {
                 self.dragging = Some((leaf, speed));
                 Effect::none()
@@ -185,18 +179,68 @@ impl Panel for State {
             .collect();
         match animations {
             Err(error) => body.push(ui.failure(error.to_string())),
-            Ok((_, curves)) if self.options.bool("animations.enabled") => {
-                let mut cards: Vec<_> = LEAVES
-                    .into_iter()
-                    .filter_map(|entry| self.leaf(ui, entry, curves))
-                    .map(|row| ui.group("", vec![row]))
-                    .collect();
-                let right = cards.split_off(cards.len().div_ceil(2));
-                body.push(ui.columns(ui.stack(cards), ui.stack(right)));
+            Ok(_) if self.options.bool("animations.enabled") => {
+                let (left, right) = LEAVES.split_at(LEAVES.len() / 2);
+                body.push(ui.columns(self.rows(ui, left), self.rows(ui, right)));
             }
             Ok(_) => {}
         }
         ui.panel("Animations", "", None, body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let leaf = self.editing?;
+        let Some(Ok((_, curves))) = &self.animations else { return None };
+        let (_, label) = LEAVES.into_iter().find(|(known, _)| *known == leaf)?;
+        let spec = self.effective(leaf)?;
+        let enabled = spec.enabled;
+        let mut body = column![ui.toggle(
+            "Animate",
+            "",
+            enabled,
+            Some(move |on| Message::Enabled(leaf, on))
+        )];
+        if enabled {
+            let speed = match self.dragging {
+                Some((dragged, speed)) if dragged == leaf => speed,
+                _ => spec.speed,
+            };
+            body = body
+                .push(ui.slide(
+                    "Duration",
+                    0.5..=15.0,
+                    0.5,
+                    speed,
+                    duration(speed),
+                    move |value| Message::Speed(leaf, value),
+                    Message::SaveSpeed,
+                ))
+                .push(ui.row(
+                    "Curve",
+                    "",
+                    ui.pick(curves.clone(), Some(spec.bezier.clone()), move |curve| {
+                        Message::Curve(leaf, curve)
+                    }),
+                ));
+            if leaf != GLOBAL {
+                let pick =
+                    ui.choose(&STYLES, &spec.style, move |style| Message::Style(leaf, style));
+                body = body.push(ui.row("Style", "", pick));
+            }
+        }
+        let mut dialog =
+            Dialog::new(label).hint(self.describe(leaf)).body(body).flush().close("Done");
+        // There is nothing to go back to when the user's own files say so.
+        if self.stored.contains(leaf) {
+            dialog =
+                dialog.action(ui.button("Reset", Kind::Danger, Some(Message::Reset(leaf))));
+        }
+        Some(dialog)
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.editing = None;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

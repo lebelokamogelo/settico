@@ -326,7 +326,7 @@ impl Job {
                         Icon::Lock,
                         Tone::Accent,
                         "Type your password in the system prompt",
-                        "Your desktop asks for it once. HyprKontrol never sees it.",
+                        "Your desktop asks for it once. Settico never sees it.",
                         space(),
                     )],
                 ),

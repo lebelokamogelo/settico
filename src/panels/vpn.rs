@@ -1,16 +1,17 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 
-use iced::widget::{column, row};
-use iced::{Center, Task};
+use iced::Task;
+use iced::widget::column;
 
 use super::{Effect, Panel, Request, Watch};
 use crate::icon::Icon;
 use crate::sys::network::{self, Connection, Network};
 use crate::sys::vpn::{self, Import, Login};
-use crate::sys::{Change, Op, Result};
+use crate::sys::{Change, Op, Result, files};
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::files::{PickMessage, Picker};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
 pub struct State {
@@ -20,7 +21,13 @@ pub struct State {
     asking: Option<String>,
     username: String,
     password: String,
-    path: String,
+    revealed: bool,
+    /// Chooses a file to import.
+    picker: Option<Picker>,
+    /// An import is under way. A second click would add the profile twice.
+    importing: bool,
+    /// Identifier and name of the profile about to be removed.
+    removing: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,13 +35,20 @@ pub enum Message {
     Loaded(Box<Result<Network>>, HashMap<String, Login>),
     Set(String, bool),
     Autoconnect(String, bool),
+    AskRemove(String, String),
     Remove(String),
     Username(String),
     Password(String),
+    Reveal,
     Connect,
-    Cancel,
-    Path(String),
+    Adding,
+    Pick(PickMessage),
     Import,
+}
+
+/// Both formats are often named `.conf`. Anything else can be typed in full.
+fn is_profile(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("conf") || e.eq_ignore_ascii_case("ovpn"))
 }
 
 async fn load() -> (Result<Network>, HashMap<String, Login>) {
@@ -62,6 +76,7 @@ impl State {
         if on && login.needs_password {
             self.username = login.username;
             self.password.clear();
+            self.revealed = false;
             self.asking = Some(uuid);
             return Effect::none();
         }
@@ -79,21 +94,24 @@ impl State {
         Effect::change(Change::new(Op::Run(commands)).undo(network::down(&uuid)))
     }
 
-    fn import(&self) -> Effect<Message> {
-        let path = match self.path.trim().strip_prefix("~/") {
-            Some(rest) => crate::sys::home().join(rest),
-            None => PathBuf::from(self.path.trim()),
+    fn import(&mut self) -> Effect<Message> {
+        let Some(path) = self.picker.as_ref().and_then(Picker::selected) else {
+            return Effect::none();
         };
-        match Import::new(path) {
-            Ok(import) => Effect::run(Op::ImportVpn(import)),
+        match Import::new(path.to_owned()) {
+            Ok(import) => {
+                self.importing = true;
+                Effect::run(Op::ImportVpn(import))
+            }
             Err(error) => Effect::request(Request::Report(error)),
         }
     }
 
-    fn entry<'a>(&'a self, ui: Ui<'a>, connection: &'a Connection) -> Element<'a, Message> {
+    fn entry<'a>(ui: Ui<'a>, connection: &'a Connection) -> Element<'a, Message> {
         let kind = if connection.kind == "wireguard" { "WireGuard" } else { "OpenVPN" };
         let uuid = &connection.uuid;
         let set = uuid.clone();
+        let remove = Message::AskRemove(uuid.clone(), connection.name.clone());
         let automatic = ui.button(
             if connection.autoconnect { "Automatic" } else { "Manual" },
             Kind::Secondary,
@@ -101,42 +119,28 @@ impl State {
         );
         let controls = ui.actions(vec![
             automatic,
-            ui.icon_button(Icon::Close, Tone::Mute, Some(Message::Remove(uuid.clone()))),
+            ui.icon_button(Icon::Close, Tone::Mute, Some(remove)),
             ui.switch(connection.active, Some(move |on| Message::Set(set.clone(), on))),
         ]);
         let tone = if connection.active { Tone::Accent } else { Tone::Mute };
-        let line = ui.icon_row(Icon::Vpn, tone, connection.name.as_str(), kind, controls);
-        if self.asking.as_ref() == Some(uuid) {
-            column![line, ui.cell(self.form(ui))].into()
-        } else {
-            line
-        }
+        ui.icon_row(Icon::Vpn, tone, connection.name.as_str(), kind, controls)
     }
 
-    fn form<'a>(&'a self, ui: Ui<'a>) -> Element<'a, Message> {
+    fn login<'a>(&'a self, ui: Ui<'a>, name: &str) -> Dialog<'a, Message> {
         let ready = vpn::valid_username(self.username.trim()) && !self.password.is_empty();
         let username = ui.field("User name", &self.username, Message::Username);
-        let password = ui
-            .field("Password", &self.password, Message::Password)
-            .secure(true)
-            .on_submit_maybe(ready.then_some(Message::Connect));
-        let fields: Element<'a, Message> = if ui.content < 520.0 {
-            column![username, password].spacing(8).into()
-        } else {
-            row![username, password].spacing(8).into()
-        };
-        column![
-            fields,
-            row![
-                ui.button("Connect", Kind::Primary, ready.then_some(Message::Connect)),
-                ui.button("Cancel", Kind::Link, Some(Message::Cancel)),
-                ui.small("The password is used once and not saved."),
-            ]
-            .spacing(10)
-            .align_y(Center),
-        ]
-        .spacing(10)
-        .into()
+        let password = ui.secret(
+            "Password",
+            &self.password,
+            self.revealed,
+            Message::Password,
+            ready.then_some(Message::Connect),
+            Message::Reveal,
+        );
+        Dialog::new(format!("Connect to {name}"))
+            .hint("The password is used once and not saved.")
+            .body(column![username, password].spacing(8))
+            .action(ui.button("Connect", Kind::Primary, ready.then_some(Message::Connect)))
     }
 }
 
@@ -153,10 +157,11 @@ impl Panel for State {
                 let before = self.connections().count();
                 self.network = Some(*network);
                 self.logins = logins;
-                // The path is kept until it has led to a new profile, so that a
-                // failed import can be corrected instead of typed again.
+                // The dialog stays until there is a new profile, so that another
+                // file can be chosen when an import fails.
+                self.importing = false;
                 if self.connections().count() > before {
-                    self.path.clear();
+                    self.picker = None;
                 }
                 Effect::none()
             }
@@ -165,7 +170,14 @@ impl Panel for State {
                 Change::new(network::set_autoconnect(&uuid, on))
                     .undo(network::set_autoconnect(&uuid, !on)),
             ),
-            Message::Remove(uuid) => Effect::run(network::forget(&uuid)),
+            Message::AskRemove(uuid, name) => {
+                self.removing = Some((uuid, name));
+                Effect::none()
+            }
+            Message::Remove(uuid) => {
+                self.removing = None;
+                Effect::run(network::forget(&uuid))
+            }
             Message::Username(username) => {
                 self.username = username;
                 Effect::none()
@@ -175,15 +187,19 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Connect => self.connect(),
-            Message::Cancel => {
-                self.asking = None;
-                self.password.clear();
+            Message::Reveal => {
+                self.revealed = !self.revealed;
                 Effect::none()
             }
-            Message::Path(path) => {
-                self.path = path;
-                Effect::none()
+            Message::Adding => {
+                let (picker, read) = Picker::new(is_profile, "VPN files", files::downloads());
+                self.picker = Some(picker);
+                Effect::task(read.map(Message::Pick))
             }
+            Message::Pick(message) => match &mut self.picker {
+                Some(picker) => Effect::task(picker.update(message).map(Message::Pick)),
+                None => Effect::none(),
+            },
             Message::Import => self.import(),
         }
     }
@@ -197,27 +213,46 @@ impl Panel for State {
             Some(Ok(_)) => {}
         }
         let mut body = Vec::new();
-        let rows: Vec<_> = self.connections().map(|c| self.entry(ui, c)).collect();
+        let rows: Vec<_> = self.connections().map(|c| Self::entry(ui, c)).collect();
         body.push(if rows.is_empty() {
             ui.empty(
                 Icon::Vpn,
                 "No VPN connections",
-                "Import a WireGuard or OpenVPN file from your provider below.",
+                "Import a WireGuard or OpenVPN file from your provider.",
                 None,
             )
         } else {
             ui.group("", rows)
         });
-        let can_import = !self.path.trim().is_empty();
-        let import = row![
-            ui.field("Path to a .conf or .ovpn file", &self.path, Message::Path)
-                .on_submit_maybe(can_import.then_some(Message::Import)),
-            ui.button("Import", Kind::Primary, can_import.then_some(Message::Import)),
-        ]
-        .spacing(8)
-        .align_y(Center);
-        body.push(ui.group("Add a connection", vec![ui.cell(import)]));
-        ui.panel("VPN", self.summary(), None, body)
+        let add = ui.button("Add a connection", Kind::Primary, Some(Message::Adding));
+        ui.panel("VPN", self.summary(), Some(add), body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if let Some((uuid, name)) = &self.removing {
+            return Some(Dialog::confirm(
+                ui,
+                format!("Remove {name}?"),
+                "To use it again, you need the file from your provider.",
+                "Remove",
+                Message::Remove(uuid.clone()),
+            ));
+        }
+        if let Some(uuid) = &self.asking {
+            let known = self.connections().find(|connection| connection.uuid == *uuid);
+            return Some(self.login(ui, known.map_or("VPN", |c| c.name.as_str())));
+        }
+        let label = if self.importing { "Importing" } else { "Import" };
+        let import = (!self.importing).then_some(Message::Import);
+        Some(self.picker.as_ref()?.dialog(ui, "Add a connection", label, Message::Pick, import))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.removing = None;
+        self.asking = None;
+        self.picker = None;
+        self.password.clear();
+        Effect::none()
     }
 
     fn summary(&self) -> String {
@@ -255,14 +290,22 @@ mod tests {
     }
 
     #[test]
-    fn the_path_survives_a_failed_import() {
+    fn the_dialog_stays_open_after_a_failed_import() {
         let mut state = State::default();
         let _ = state.update(Message::Loaded(network(0), HashMap::new()));
-        let _ = state.update(Message::Path("~/a.ovpn".into()));
+        let _ = state.update(Message::Adding);
+        let file = std::env::temp_dir().join(format!("settico-pick-{}.ovpn", std::process::id()));
+        std::fs::write(&file, "client\n").unwrap();
+        let _ = state.update(Message::Pick(PickMessage::Select(file.clone())));
+        let first = state.update(Message::Import);
+        std::fs::remove_file(&file).unwrap();
+        assert!(first.change.is_some() && state.importing);
+        // It failed: nothing new, and the choice is still there.
         let _ = state.update(Message::Loaded(network(0), HashMap::new()));
-        assert_eq!(state.path, "~/a.ovpn");
+        assert!(!state.importing);
+        assert_eq!(state.picker.as_ref().unwrap().selected(), Some(file.as_path()));
         let _ = state.update(Message::Loaded(network(1), HashMap::new()));
-        assert!(state.path.is_empty());
+        assert!(state.picker.is_none());
     }
 
     #[test]

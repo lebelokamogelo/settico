@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, container, image, row, space};
 use iced::{Center, ContentFit, Fill, Task};
@@ -7,9 +7,10 @@ use iced::{Center, ContentFit, Fill, Task};
 use super::{Effect, Panel, Request};
 use crate::icon::Icon;
 use crate::sys::desktop::{self, Thumbnail, Wallpaper};
-use crate::sys::{self, Error, op};
+use crate::sys::{files, op};
 use crate::theme::{Tone, style};
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::files::{PickMessage, Picker};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 /// Width of the selection ring around a preview.
 const RING: f32 = 3.0;
@@ -21,7 +22,8 @@ pub struct State {
     current: Option<Wallpaper>,
     images: Vec<PathBuf>,
     previews: HashMap<PathBuf, image::Handle>,
-    path: String,
+    /// Chooses an image from anywhere else.
+    picker: Option<Picker>,
 }
 
 #[derive(Debug, Clone)]
@@ -30,8 +32,9 @@ pub enum Message {
     Preview(PathBuf, Option<Thumbnail>),
     Use(PathBuf),
     Fit(&'static str),
-    Path(String),
-    UsePath,
+    Browse,
+    Pick(PickMessage),
+    UsePicked,
 }
 
 const FITS: [(&str, &str); 4] =
@@ -43,6 +46,13 @@ impl State {
         let mut after = before.clone();
         edit(&mut after);
         Effect::change(desktop::set_wallpaper(before, &after))
+    }
+
+    fn choose(&self, path: &Path) -> Effect<Message> {
+        match desktop::usable_wallpaper(path) {
+            Ok(()) => self.set(|paper| paper.path = path.display().to_string()),
+            Err(error) => Effect::request(Request::Report(error)),
+        }
     }
 
     fn card<'a>(
@@ -112,7 +122,12 @@ impl Panel for State {
 
     fn update(&mut self, message: Message) -> Effect<Message> {
         match message {
-            Message::Loaded(current, images) => {
+            Message::Loaded(current, mut images) => {
+                // One from elsewhere is shown too, or none would be selected.
+                let used = PathBuf::from(&current.path);
+                if !images.contains(&used) && desktop::is_image(&used) && used.is_file() {
+                    images.insert(0, used);
+                }
                 self.current = Some(current);
                 let missing =
                     images.iter().filter(|p| !self.previews.contains_key(*p)).cloned().collect();
@@ -126,24 +141,27 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Preview(_, None) => Effect::none(),
-            Message::Use(path) => self.set(|paper| paper.path = path.display().to_string()),
+            Message::Use(path) => self.choose(&path),
             Message::Fit(fit) => self.set(|paper| fit.clone_into(&mut paper.fit)),
-            Message::Path(path) => {
-                self.path = path;
-                Effect::none()
+            Message::Browse => {
+                let (picker, read) = Picker::new(desktop::is_image, "images", files::pictures());
+                self.picker = Some(picker);
+                Effect::task(read.map(Message::Pick))
             }
-            Message::UsePath => {
-                let path = match self.path.trim().strip_prefix("~/") {
-                    Some(rest) => sys::home().join(rest),
-                    None => PathBuf::from(self.path.trim()),
+            Message::Pick(message) => match &mut self.picker {
+                Some(picker) => Effect::task(picker.update(message).map(Message::Pick)),
+                None => Effect::none(),
+            },
+            Message::UsePicked => {
+                let Some(path) = self.picker.as_ref().and_then(Picker::selected) else {
+                    return Effect::none();
                 };
-                if path.is_file() && desktop::is_image(&path) {
-                    self.path.clear();
-                    self.set(|paper| paper.path = path.display().to_string())
-                } else {
-                    let reason = format!("{} is not an image", path.display());
-                    Effect::request(Request::Report(Error::new(reason)))
+                let path = path.to_owned();
+                // The dialog stays open when the file will not do.
+                if desktop::usable_wallpaper(&path).is_ok() {
+                    self.picker = None;
                 }
+                self.choose(&path)
             }
         }
     }
@@ -159,20 +177,10 @@ impl Panel for State {
             .iter()
             .map(|path| self.card(ui, path, width, path.as_os_str() == current.path.as_str()))
             .collect();
-        let custom = row![
-            ui.field("Path to another image", &self.path, Message::Path)
-                .on_submit(Message::UsePath),
-            ui.button(
-                "Use",
-                Kind::Secondary,
-                (!self.path.trim().is_empty()).then_some(Message::UsePath)
-            ),
-        ]
-        .spacing(8)
-        .align_y(Center);
+        let browse = ui.button("Choose an image", Kind::Primary, Some(Message::Browse));
         let mut body = vec![ui.group(
             "",
-            vec![ui.row("Placement", "", fit), ui.cell(custom)],
+            vec![ui.row("Placement", "", fit)],
         )];
         if self.images.is_empty() {
             body.push(ui.empty(
@@ -184,13 +192,25 @@ impl Panel for State {
         } else {
             body.push(ui.grid(MIN_WIDTH, ui.content, GAP, cards));
         }
-        let shown = op::tilde(std::path::Path::new(&current.path));
-        ui.panel("Wallpaper", shown, None, body)
+        let shown = op::tilde(Path::new(&current.path));
+        ui.panel("Wallpaper", shown, Some(browse), body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let picker = self.picker.as_ref()?;
+        // A path can be typed for any file, but only an image can be shown.
+        let ready = picker.selected().is_some_and(desktop::is_image).then_some(Message::UsePicked);
+        Some(picker.dialog(ui, "Choose an image", "Use", Message::Pick, ready))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.picker = None;
+        Effect::none()
     }
 
     fn summary(&self) -> String {
         let Some(current) = &self.current else { return String::new() };
-        let stem = std::path::Path::new(&current.path).file_stem().unwrap_or_default();
+        let stem = Path::new(&current.path).file_stem().unwrap_or_default();
         stem.to_string_lossy().into_owned()
     }
 }

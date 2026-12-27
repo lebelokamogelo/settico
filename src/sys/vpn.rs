@@ -118,7 +118,7 @@ impl PrivateCopy {
         // The runtime directory is in memory, so the key never reaches the disk.
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .ok_or_else(|| super::Error::new("XDG_RUNTIME_DIR is not set"))?;
-        let dir = Path::new(&runtime).join(format!("hyprkontrol-import-{}", std::process::id()));
+        let dir = Path::new(&runtime).join(format!("settico-import-{}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir)?;
         let copy =
             Self { path: dir.join(original.file_name().unwrap_or("profile.ovpn".as_ref())), dir };
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn file_references_survive_the_move() {
-        let dir = std::env::temp_dir().join(format!("hyprkontrol-vpn-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("settico-vpn-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ca.crt"), "x").unwrap();
         let prepared = prepare("ca ca.crt\nkey missing.key\nauth-user-pass\n", &dir);

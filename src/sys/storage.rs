@@ -163,6 +163,9 @@ pub fn clean_packages() -> Cmd {
     Cmd::new("paccache").args(["-rk2"]).root()
 }
 
+/// What [`clean_journal`] leaves, in bytes.
+pub const JOURNAL_KEPT: u64 = 200 * 1024 * 1024;
+
 pub fn clean_journal() -> Cmd {
     Cmd::new("journalctl").arg("--vacuum-size=200M").root()
 }

@@ -1,14 +1,13 @@
 use std::time::{Duration, Instant};
 
-use iced::widget::{column, row};
-use iced::{Center, Fill, Rectangle, Subscription, Task};
+use iced::{Rectangle, Subscription, Task};
 
 use super::{Effect, Panel, SETTLE, Watch, follow, quietly};
 use crate::sys::hypr::{self, Edit, Rule};
 use crate::sys::levels::Source;
 use crate::sys::monitor::{self, Mode, Monitor};
 use crate::sys::{Op, Result, power};
-use crate::ui::{Element, Kind, Throttle, Ui, chart};
+use crate::ui::{Dialog, Element, Kind, Throttle, Ui, chart};
 
 /// How long a risky change stays before it is reverted. A mode the display
 /// cannot show leaves the user without any way to click Undo.
@@ -27,6 +26,9 @@ pub struct State {
     released: Option<Instant>,
     /// Rule to go back to, the rule on trial, and the seconds left to keep it.
     trial: Option<(Rule, Rule, u8)>,
+    /// Whether a second is being counted, so that two trials in a row do not
+    /// count twice as fast.
+    ticking: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +43,6 @@ pub enum Message {
     Move(Side),
     Tried(Result<()>),
     Keep,
-    Revert,
     Countdown,
     Reverted,
     Brightness(f32),
@@ -251,18 +252,28 @@ impl Panel for State {
             }),
             Message::Enable(on) => self.attempt(|rule| rule.disabled = !on),
             Message::Move(side) => self.place(side),
-            Message::Tried(Ok(())) => Effect::task(Task::batch([self.load(), tick()])),
+            Message::Tried(Ok(())) => {
+                let tick = if self.ticking { Task::none() } else { tick() };
+                self.ticking = true;
+                Effect::task(Task::batch([self.load(), tick]))
+            }
             Message::Tried(Err(error)) => {
                 self.trial = None;
                 Effect::request(super::Request::Report(error)).and(self.load())
             }
             Message::Countdown => match &mut self.trial {
-                Some((_, _, 0 | 1)) => self.revert(),
+                Some((_, _, 0 | 1)) => {
+                    self.ticking = false;
+                    self.revert()
+                }
                 Some((_, _, seconds)) => {
                     *seconds -= 1;
                     Effect::task(tick())
                 }
-                None => Effect::none(),
+                None => {
+                    self.ticking = false;
+                    Effect::none()
+                }
             },
             Message::Keep => match self.trial.take() {
                 Some((before, after, _)) => Effect::change(
@@ -271,7 +282,6 @@ impl Panel for State {
                 ),
                 None => Effect::none(),
             },
-            Message::Revert => self.revert(),
             Message::Reverted => Effect::task(self.load()),
             Message::Brightness(percent) => {
                 if self.brightness_before.is_none() {
@@ -319,18 +329,6 @@ impl Panel for State {
 
     fn view<'a>(&'a self, ui: Ui<'a>) -> Element<'a, Message> {
         let mut body = Vec::new();
-        if let Some((_, _, seconds)) = &self.trial {
-            let question = column![
-                ui.bold("Keep this setting?"),
-                ui.small(format!("Going back in {seconds} seconds")),
-            ]
-            .width(Fill);
-            let controls = ui.actions(vec![
-                ui.button("Go back", Kind::Secondary, Some(Message::Revert)),
-                ui.button("Keep", Kind::Primary, Some(Message::Keep)),
-            ]);
-            body.push(ui.card(row![question, controls].spacing(16).align_y(Center)));
-        }
         match &self.monitors {
             None => body.push(ui.loading()),
             Some(Err(error)) => body.push(ui.failure(error.to_string())),
@@ -342,6 +340,19 @@ impl Panel for State {
             }
         }
         ui.panel("Displays", self.summary(), None, body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let (_, _, seconds) = self.trial.as_ref()?;
+        let dialog = Dialog::new("Keep this setting?")
+            .hint(format!("Going back in {seconds} seconds"))
+            .close("Go back")
+            .firm();
+        Some(dialog.action(ui.button("Keep", Kind::Primary, Some(Message::Keep))))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.revert()
     }
 
     fn summary(&self) -> String {

@@ -88,7 +88,11 @@ impl Panel for State {
                 ui.row(
                     "System log",
                     format!("{}. Keeps the latest 200 MB", sys::bytes(storage.journal)),
-                    ui.button("Trim", Kind::Secondary, Some(Message::CleanJournal)),
+                    ui.button(
+                        "Trim",
+                        Kind::Secondary,
+                        (storage.journal > storage::JOURNAL_KEPT).then_some(Message::CleanJournal),
+                    ),
                 ),
                 ui.row(
                     "Application caches",

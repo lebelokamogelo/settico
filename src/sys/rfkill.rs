@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn reads_the_kernel_layout() {
-        let dir = std::env::temp_dir().join(format!("hyprkontrol-rfkill-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("settico-rfkill-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (name, kind, soft) in [("rfkill1", "wlan", "0"), ("rfkill0", "bluetooth", "1")] {
             let path = dir.join(name);

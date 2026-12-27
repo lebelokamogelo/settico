@@ -92,3 +92,27 @@ pub fn radio(on: bool) -> impl Fn(&Theme) -> container::Style {
         }
     }
 }
+
+/// Dims what is behind a dialog.
+pub fn scrim(_: &Theme) -> container::Style {
+    surface(Color { a: 0.5, ..Color::BLACK }, 0.0)
+}
+
+/// Opaque even in translucent themes, since there is text right behind it.
+pub fn dialog(theme: &Theme) -> container::Style {
+    let (c, m) = (theme.colors(), theme.metrics());
+    let over = |below: f32, above: f32| below + (above - below) * c.card.a;
+    let color = Color::from_rgb(
+        over(c.background.r, c.card.r),
+        over(c.background.g, c.card.g),
+        over(c.background.b, c.card.b),
+    );
+    container::Style {
+        border: Border {
+            color: c.line,
+            width: m.card_border.max(1.0),
+            radius: m.card_radius.into(),
+        },
+        ..surface(color, m.card_radius)
+    }
+}

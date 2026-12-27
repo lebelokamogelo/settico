@@ -12,7 +12,7 @@ mod ui;
 use app::App;
 use panels::Id;
 
-const USAGE: &str = "Usage: hyprkontrol [PANEL]
+const USAGE: &str = "Usage: settico [PANEL]
 
 Opens the settings window, on PANEL if one is given.
 
@@ -30,7 +30,7 @@ fn main() -> iced::Result {
                 return Ok(());
             }
             "--version" | "-V" => {
-                println!("hyprkontrol {}", env!("CARGO_PKG_VERSION"));
+                println!("settico {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--list" => {
@@ -67,7 +67,7 @@ fn main() -> iced::Result {
             // Lets translucent themes show the desktop through.
             transparent: true,
             platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: "hyprkontrol".to_owned(),
+                application_id: "settico".to_owned(),
                 ..Default::default()
             },
             ..Default::default()

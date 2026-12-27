@@ -1,12 +1,12 @@
-use iced::widget::{column, row};
-use iced::{Center, Task};
+use iced::Task;
+use iced::widget::column;
 
 use super::{Effect, Panel};
 use crate::icon::Icon;
 use crate::sys::ufw::{self, Firewall, Rule};
 use crate::sys::packages;
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
 pub struct State {
@@ -14,6 +14,7 @@ pub struct State {
     port: String,
     protocol: usize,
     action: usize,
+    adding: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +26,7 @@ pub enum Message {
     Port(String),
     Protocol(usize),
     Action(usize),
+    Adding,
     Add,
     Delete(Rule),
     Install,
@@ -66,8 +68,17 @@ impl Panel for State {
                 self.action = index;
                 Effect::none()
             }
+            Message::Adding => {
+                self.adding = true;
+                self.port.clear();
+                // The last answer is no guide to the next, and "Block" would be
+                // easy to miss.
+                (self.protocol, self.action) = (0, 0);
+                Effect::none()
+            }
             Message::Add => {
-                let port = std::mem::take(&mut self.port);
+                self.adding = false;
+                let port = std::mem::take(&mut self.port).trim().to_owned();
                 // ufw needs a protocol for port lists and ranges.
                 let several = port.contains([',', ':']);
                 let protocol = match PROTOCOLS[self.protocol] {
@@ -121,34 +132,6 @@ impl Panel for State {
                 ),
             ],
         );
-        let valid = ufw::valid_port(self.port.trim());
-        let protocol = ui.segments(
-            PROTOCOLS.iter().enumerate().map(|(index, name)| match *name {
-                "any" => (index, "Any"),
-                "tcp" => (index, "TCP"),
-                _ => (index, "UDP"),
-            }),
-            &self.protocol,
-            Message::Protocol,
-            false,
-        );
-        let action = ui.segments(
-            [(0, "Allow"), (1, "Block")],
-            &self.action,
-            Message::Action,
-            false,
-        );
-        let form = column![
-            row![
-                ui.field("Port, such as 22 or 8000:8010", &self.port, Message::Port)
-                    .on_submit_maybe(valid.then_some(Message::Add)),
-                ui.button("Add", Kind::Primary, valid.then_some(Message::Add)),
-            ]
-            .spacing(8)
-            .align_y(Center),
-            ui.actions(vec![action, protocol]),
-        ]
-        .spacing(10);
         let mut rules: Vec<_> = firewall
             .rules
             .iter()
@@ -168,13 +151,50 @@ impl Panel for State {
                 )
             })
             .collect();
-        rules.push(ui.cell(form));
+        rules.push(ui.link(Icon::Plus, Tone::Accent, "Add a rule", "", Message::Adding));
         ui.panel(
             "Firewall",
             "",
             None,
             vec![ui.columns(policy, ui.group("Rules", rules))],
         )
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if !self.adding {
+            return None;
+        }
+        let valid = ufw::valid_port(self.port.trim());
+        let protocol = ui.segments(
+            PROTOCOLS.iter().enumerate().map(|(index, name)| match *name {
+                "any" => (index, "Any"),
+                "tcp" => (index, "TCP"),
+                _ => (index, "UDP"),
+            }),
+            &self.protocol,
+            Message::Protocol,
+            false,
+        );
+        let action = ui.segments(
+            [(0, "Allow"), (1, "Block")],
+            &self.action,
+            Message::Action,
+            false,
+        );
+        let form = column![
+            ui.field("Port, such as 22 or 8000:8010", &self.port, Message::Port)
+                .on_submit_maybe(valid.then_some(Message::Add)),
+            ui.actions(vec![action, protocol]),
+        ]
+        .spacing(10);
+        let add = ui.button("Add", Kind::Primary, valid.then_some(Message::Add));
+        let dialog = Dialog::new("Add a rule").hint("For connections coming in");
+        Some(dialog.body(form).action(add))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.adding = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

@@ -7,7 +7,7 @@ use crate::icon::Icon;
 use crate::sys::hypr::{self, Value};
 use crate::theme::color::Hex;
 use crate::ui::color::{ColorEdit, ColorMessage};
-use crate::ui::{Element, Ui, chart};
+use crate::ui::{Dialog, Element, Ui, chart};
 
 const KEYS: &[&str] = &[
     "general.gaps_in",
@@ -122,9 +122,6 @@ impl State {
         if self.options.has(INACTIVE) {
             rows.push(ui.row("Other windows", "", swatch((INACTIVE, 0))));
         }
-        if self.editing.is_some() {
-            rows.push(ui.cell(self.color.view(ui, true, Message::Color)));
-        }
         rows.extend(self.options.toggle(
             ui,
             "general.resize_on_border",
@@ -167,7 +164,7 @@ impl Panel for State {
                 OptionMessage::Set("general.layout", Value::Text(name.to_owned()))
             }
             Message::Edit(stop) => {
-                self.editing = (self.editing != Some(stop)).then_some(stop);
+                self.editing = Some(stop);
                 self.color = ColorEdit::new(self.stop(stop));
                 return Effect::none();
             }
@@ -248,6 +245,22 @@ impl Panel for State {
             ui.stack(vec![self.preview(ui), self.borders(ui)]),
         ));
         ui.panel(TITLE, "Changes show on your desktop as you drag", Some(segments), body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let title = match self.editing? {
+            (ACTIVE, 0) => "Active window, start",
+            (ACTIVE, _) => "Active window, end",
+            _ => "Other windows",
+        };
+        let dialog = Dialog::new(title).hint("Shows on your desktop as you change it");
+        Some(dialog.body(self.color.view(ui, true, Message::Color)).close("Done"))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.editing = None;
+        // A typed colour is only previewed so far.
+        self.options.update(OptionMessage::Commit).map(Message::Option)
     }
 
     fn summary(&self) -> String {

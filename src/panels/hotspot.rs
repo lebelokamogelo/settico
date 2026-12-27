@@ -12,6 +12,7 @@ pub struct State {
     network: Option<Result<Network>>,
     name: String,
     password: String,
+    revealed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,7 @@ pub enum Message {
     Loaded(Box<Result<Network>>),
     Name(String),
     Password(String),
+    Reveal,
     Start,
     Stop(String),
 }
@@ -48,6 +50,10 @@ impl Panel for State {
             }
             Message::Password(password) => {
                 self.password = password;
+                Effect::none()
+            }
+            Message::Reveal => {
+                self.revealed = !self.revealed;
                 Effect::none()
             }
             Message::Start => {
@@ -96,8 +102,14 @@ impl Panel for State {
         }
         let form = column![
             ui.field("Network name", &self.name, Message::Name),
-            ui.field("Password, 8 to 63 characters", &self.password, Message::Password)
-                .secure(true),
+            ui.secret(
+                "Password, 8 to 63 characters",
+                &self.password,
+                self.revealed,
+                Message::Password,
+                self.ready().then_some(Message::Start),
+                Message::Reveal,
+            ),
             ui.button("Start hotspot", Kind::Primary, self.ready().then_some(Message::Start)),
         ]
         .spacing(10);

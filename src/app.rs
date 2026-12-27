@@ -3,9 +3,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use iced::advanced::widget::operation::{focusable, scope};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, operation, responsive, row, scrollable};
+use iced::widget::{
+    Id as WidgetId, button, column, container, operation, responsive, row, scrollable, stack,
+};
 use iced::{Center, Fill, Size, Subscription, Task, keyboard, stream, window};
 use iced_runtime::{Action, task};
 
@@ -16,7 +19,7 @@ use crate::panels::{self, Effect, Id, Panels, Request, Section, Watch, home};
 use crate::sys::{self, Op, Session, desktop};
 use crate::theme::style::{self, Tone};
 use crate::theme::{Library, Theme, library};
-use crate::ui::{Element, Kind, Ui, Width};
+use crate::ui::{Dialog, Element, Kind, Ui, Width, dialog};
 
 pub struct App {
     config: Config,
@@ -62,6 +65,7 @@ pub enum Message {
     Applied(Id, sys::Result<()>),
     Undo,
     Dismiss,
+    CloseDialog,
     Key(keyboard::Event),
     Focused(bool),
     ThemesChanged,
@@ -104,7 +108,7 @@ impl App {
     }
 
     pub fn title(&self) -> String {
-        format!("{} - HyprKontrol", self.active.title())
+        format!("{} - Settico", self.active.title())
     }
 
     pub fn theme(&self) -> Theme {
@@ -312,8 +316,23 @@ impl App {
         match message {
             Message::Panel(message) => {
                 let id = message.id();
+                let open = self.has_dialog();
                 let effect = self.panels.update(message);
-                self.settle(id, effect)
+                let opened = !open && self.has_dialog();
+                if opened
+                    && matches!(&self.receipt, Some(r) if matches!(r.state, Progress::Failed(_)))
+                {
+                    // An old failure is not about this dialog.
+                    self.receipt = None;
+                }
+                let settle = self.settle(id, effect);
+                if opened {
+                    let focus =
+                        task::widget(scope(WidgetId::new(dialog::ID), focusable::focus_next()));
+                    Task::batch([settle, focus])
+                } else {
+                    settle
+                }
             }
             Message::Open(id) => self.open(id),
             Message::OpenSection(section) => {
@@ -350,6 +369,13 @@ impl App {
                 self.receipt = None;
                 Task::none()
             }
+            Message::CloseDialog => {
+                if !self.has_dialog() {
+                    return Task::none();
+                }
+                let effect = self.panels.dismiss(self.active);
+                self.settle(self.active, effect)
+            }
             Message::Job(message) => self.job(message),
             Message::CloseRequested(window) => self.close(window),
             Message::Key(event) => self.key(event),
@@ -385,6 +411,19 @@ impl App {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
             return Task::none();
         };
+        // Only the dialog takes part while one is open.
+        if self.has_dialog() {
+            let dialog = WidgetId::new(dialog::ID);
+            return match key.as_ref() {
+                Key::Named(Named::Tab) if modifiers.is_empty() => {
+                    task::widget(scope(dialog, focusable::focus_next()))
+                }
+                Key::Named(Named::Tab) if modifiers == keyboard::Modifiers::SHIFT => {
+                    task::widget(scope(dialog, focusable::focus_previous()))
+                }
+                _ => Task::none(),
+            };
+        }
         match key.as_ref() {
             Key::Character("k" | "f") if modifiers.command() => {
                 let open = self.open(Id::Home);
@@ -414,6 +453,11 @@ impl App {
         let events = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(window::Event::Focused) => Some(Message::Focused(true)),
             iced::Event::Window(window::Event::Unfocused) => Some(Message::Focused(false)),
+            // A field that has the focus would keep this key to itself.
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => Some(Message::CloseDialog),
             _ => None,
         });
         let keys = keyboard::listen().map(Message::Key);
@@ -443,6 +487,29 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         responsive(|size| self.shell(size)).into()
+    }
+
+    /// The dialog of the open panel. A package operation takes the panel's place.
+    fn dialog(&self, window: f32) -> Option<Dialog<'_, Message>> {
+        if self.job.as_ref().is_some_and(|job| job.panel == self.active) {
+            return None;
+        }
+        let ui = self.dialog_ui(window);
+        self.panels.dialog(self.active, ui).map(|dialog| dialog.map(Message::Panel))
+    }
+
+    fn dialog_ui(&self, window: f32) -> Ui<'_> {
+        Ui {
+            theme: &self.theme,
+            config: &self.config,
+            library: &self.library,
+            width: Width::of(window),
+            content: dialog::content_width(window),
+        }
+    }
+
+    fn has_dialog(&self) -> bool {
+        self.dialog(0.0).is_some()
     }
 
     /// Lays the window out for its size. Public so that it can be rendered
@@ -480,14 +547,24 @@ impl App {
         }
         let page = container(page).style(style::content).width(Fill).height(Fill);
 
-        match width {
+        let window: Element<'_, Message> = match width {
             Width::Wide if alone => row![self.rail(ui), page].into(),
             Width::Wide => row![self.rail(ui), self.sidebar(ui), page].into(),
             Width::Medium if alone => row![self.rail(ui), page].into(),
             Width::Medium => row![self.rail(ui), column![self.strip(ui), page]].into(),
             Width::Narrow if alone => column![page, self.rail(ui)].into(),
             Width::Narrow => column![self.strip(ui), page, self.rail(ui)].into(),
-        }
+        };
+        let failure = self.receipt.as_ref().and_then(|receipt| match &receipt.state {
+            Progress::Failed(reason) if receipt.panel == self.active => Some(reason.as_str()),
+            _ => None,
+        });
+        let dialog = self.dialog(size.width).map(|dialog| {
+            let ui = self.dialog_ui(size.width);
+            dialog::view(ui, size, dialog, failure, Message::CloseDialog)
+        });
+        // Always a stack, so that the panel keeps its scroll position.
+        stack![window].push(dialog).width(Fill).height(Fill).into()
     }
 
     /// Sections. A column on the left, or a bar at the bottom when narrow.
@@ -957,6 +1034,393 @@ mod tests {
         }
     }
 
+    /// Every dialog: a name, its panel, and the messages that open it.
+    fn dialogs() -> Vec<(&'static str, Id, Vec<panels::Message>)> {
+        use crate::sys::files::{self, Entry};
+        use crate::sys::hypr::{Animated, Animation};
+        use crate::sys::network::{AccessPoint, Connection, Network, Security};
+        use crate::ui::files::PickMessage;
+        use panels::Message as P;
+        use panels::{accounts, apps, bluetooth, displays, firewall, keyboard, language, network};
+        use panels::{animations, wallpaper};
+        use panels::{services, shortcuts, theme, time, vpn, windows};
+        use std::collections::HashMap;
+
+        let point = |ssid: &str, security| AccessPoint {
+            ssid: ssid.into(),
+            signal: 70,
+            security,
+            active: false,
+            five_ghz: true,
+        };
+        let connection = |name: &str, kind: &str| Connection {
+            uuid: name.into(),
+            name: name.into(),
+            kind: kind.into(),
+            autoconnect: true,
+            active: false,
+        };
+        let known = Network {
+            wifi_present: true,
+            wifi_enabled: true,
+            access_points: vec![
+                point("Cafe", Security::Psk),
+                point("Office", Security::Enterprise),
+                point("Library", Security::Open),
+                point("Home", Security::Psk),
+            ],
+            connections: vec![connection("Home", "802-11-wireless"), connection("Work VPN", "vpn")],
+            ..Network::default()
+        };
+        let wifi = |message| {
+            let loaded = network::Message::Loaded(Box::new(Ok(known.clone())));
+            vec![P::Network(loaded), P::Network(message)]
+        };
+        let select = |ssid: &str| wifi(network::Message::Select(ssid.into()));
+        let tunnel = |message| {
+            let login = crate::sys::vpn::Login { username: "ada".into(), needs_password: true };
+            let logins = HashMap::from([("Work VPN".to_owned(), login)]);
+            let loaded = vpn::Message::Loaded(Box::new(Ok(known.clone())), logins);
+            vec![P::Vpn(loaded), P::Vpn(message)]
+        };
+        let service = crate::sys::services::Service {
+            unit: "sshd.service".into(),
+            description: "OpenSSH Daemon".into(),
+            active: true,
+            failed: false,
+            state: "enabled".into(),
+        };
+        let listed = services::Message::Loaded(sys::services::Scope::System, Ok(vec![service]));
+        let spec = Library::load(std::path::Path::new("")).get_or_default("").clone();
+        let ask = |a: &str| (a.to_owned(), a.to_owned());
+        let (device, name) = ask("Headphones");
+        let monitor = serde_json::from_value(serde_json::json!({
+            "name": "eDP-1", "make": "AU", "model": "0x3DA3", "width": 1920, "height": 1080,
+            "refreshRate": 60.038, "x": 0, "y": 0, "scale": 1.25, "transform": 0,
+            "disabled": false, "mirrorOf": "none", "availableModes": ["1920x1080@60.04Hz"]
+        }))
+        .unwrap();
+        // A folder with more in it than the list has room for.
+        let folder = |dir: PathBuf, names: &[&str]| {
+            let entry = |name: &str, folder| Entry {
+                name: name.into(),
+                path: dir.join(name),
+                folder,
+                size: 48_213,
+                modified: Some(std::time::SystemTime::UNIX_EPOCH),
+            };
+            let mut entries: Vec<_> =
+                ["Archive", "Projects", "Work"].map(|name| entry(name, true)).into();
+            entries.extend(names.iter().map(|name| entry(name, false)));
+            entries.extend((1..12).map(|n| entry(&format!("copy-{n}-{}", names[0]), false)));
+            PickMessage::Read(dir.clone(), Ok(entries))
+        };
+        let office = files::downloads().join("office-with-a-rather-long-name.ovpn");
+        let animated = |leaf: &str| Animated {
+            leaf: leaf.into(),
+            overridden: true,
+            spec: Animation {
+                enabled: true,
+                speed: 3.0,
+                bezier: "quick".into(),
+                style: "slide".into(),
+            },
+        };
+        let animations =
+            Ok((vec![animated("global"), animated("workspaces")], vec!["quick".to_owned()]));
+        let paper = sys::desktop::Wallpaper { path: "/a.png".into(), fit: "cover".into() };
+        vec![
+            (
+                "animation",
+                Id::Animations,
+                vec![
+                    P::Animations(animations::Message::Loaded(animations)),
+                    P::Animations(animations::Message::Edit("workspaces")),
+                ],
+            ),
+            (
+                "wallpaper",
+                Id::Wallpaper,
+                vec![
+                    P::Wallpaper(wallpaper::Message::Loaded(paper, Vec::new())),
+                    P::Wallpaper(wallpaper::Message::Browse),
+                    P::Wallpaper(wallpaper::Message::Pick(folder(
+                        files::pictures(),
+                        &["Mountains.png", "Sea.jpg"],
+                    ))),
+                ],
+            ),
+            ("wifi-password", Id::Network, select("Cafe")),
+            ("wifi-enterprise", Id::Network, select("Office")),
+            ("wifi-open", Id::Network, select("Library")),
+            ("wifi-saved", Id::Network, select("Home")),
+            (
+                "wifi-forget",
+                Id::Network,
+                wifi(network::Message::AskForget("a".into(), "Home".into())),
+            ),
+            ("vpn-login", Id::Vpn, tunnel(vpn::Message::Set("Work VPN".into(), true))),
+            ("vpn-import", Id::Vpn, {
+                let listing = folder(
+                    files::downloads(),
+                    &["home.conf", "office-with-a-rather-long-name.ovpn"],
+                );
+                let mut messages = tunnel(vpn::Message::Adding);
+                messages.push(P::Vpn(vpn::Message::Pick(listing)));
+                messages.push(P::Vpn(vpn::Message::Pick(PickMessage::Select(office))));
+                messages
+            }),
+            ("vpn-remove", Id::Vpn, tunnel(vpn::Message::AskRemove("a".into(), "Work VPN".into()))),
+            (
+                "bluetooth",
+                Id::Bluetooth,
+                vec![P::Bluetooth(bluetooth::Message::AskRemove(device, name))],
+            ),
+            ("layout", Id::Keyboard, vec![P::Keyboard(keyboard::Message::Adding)]),
+            ("language", Id::Language, vec![P::Language(language::Message::Adding)]),
+            (
+                "app",
+                Id::Apps,
+                vec![
+                    P::Apps(apps::Message::Loaded(Default::default())),
+                    P::Apps(apps::Message::Adding),
+                ],
+            ),
+            (
+                "border",
+                Id::Windows,
+                vec![P::Windows(windows::Message::Edit(("general.col.active_border", 0)))],
+            ),
+            (
+                "service",
+                Id::Services,
+                vec![
+                    P::Services(listed),
+                    P::Services(services::Message::Select("sshd.service".into())),
+                ],
+            ),
+            ("rule", Id::Firewall, vec![P::Firewall(firewall::Message::Adding)]),
+            ("shortcut", Id::Shortcuts, vec![P::Shortcuts(shortcuts::Message::Adding)]),
+            ("account", Id::Accounts, vec![P::Accounts(accounts::Message::Adding)]),
+            ("time", Id::Time, vec![P::Time(time::Message::Setting)]),
+            (
+                "display",
+                Id::Displays,
+                vec![
+                    P::Displays(displays::Message::Loaded(Ok(vec![monitor]), None)),
+                    P::Displays(displays::Message::Transform(crate::sys::monitor::TRANSFORMS[1])),
+                ],
+            ),
+            (
+                "colour",
+                Id::Theme,
+                vec![
+                    P::Theme(theme::Message::Edit(Box::new(spec))),
+                    P::Theme(theme::Message::Role(1)),
+                ],
+            ),
+            (
+                "theme-import",
+                Id::Theme,
+                vec![
+                    P::Theme(theme::Message::Importing),
+                    P::Theme(theme::Message::Pick(folder(files::downloads(), &["nord.toml"]))),
+                ],
+            ),
+            (
+                "theme-delete",
+                Id::Theme,
+                vec![P::Theme(theme::Message::AskDelete("Mine".into(), PathBuf::new()))],
+            ),
+        ]
+    }
+
+    /// The tasks are dropped, so nothing reaches the system.
+    fn with_dialog(id: Id, messages: Vec<panels::Message>) -> App {
+        let mut app = app();
+        app.active = id;
+        for message in messages {
+            let _ = app.update(Message::Panel(message));
+        }
+        app
+    }
+
+    #[test]
+    fn every_dialog_renders_at_every_size_and_closes() {
+        std::thread::scope(|threads| {
+            for (name, id, messages) in dialogs() {
+                threads.spawn(move || {
+                    let mut app = with_dialog(id, messages);
+                    assert!(app.has_dialog(), "{name} did not open");
+                    for (_, size) in SIZES {
+                        simulate(&app, size).snapshot(&app.theme).unwrap();
+                    }
+                    let _ = app.update(Message::CloseDialog);
+                    assert!(!app.has_dialog(), "{name} did not close");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_click_beside_a_dialog_closes_it_and_reaches_nothing_else() {
+        let find = |wanted: &str| dialogs().into_iter().find(|(name, ..)| *name == wanted).unwrap();
+        for (name, expected) in [("wifi-password", 1), ("display", 0)] {
+            let (_, id, messages) = find(name);
+            let app = with_dialog(id, messages);
+            let mut ui = simulate(&app, SIZES[0].1);
+            // On the rail, where a section would open.
+            ui.point_at(iced::Point::new(30.0, 120.0));
+            let _ = ui.simulate(iced_test::simulator::click());
+            let sent: Vec<_> = ui.into_messages().collect();
+            assert_eq!(sent.len(), expected, "{name}: {sent:?}");
+            assert!(sent.iter().all(|message| matches!(message, Message::CloseDialog)));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_keyboard_stays_inside_a_dialog() {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::operation::{Operation, Outcome, black_box};
+        use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+        let (_, id, messages) =
+            dialogs().into_iter().find(|(name, ..)| *name == "wifi-enterprise").unwrap();
+        let mut app = with_dialog(id, messages);
+        // Services has a search field behind its dialog as well.
+        let (_, id, messages) = dialogs().into_iter().find(|(n, ..)| *n == "service").unwrap();
+        let behind = with_dialog(id, messages);
+
+        let size = SIZES[0].1;
+        let backend = Some("tiny-skia");
+        let mut renderer =
+            <iced::Renderer as Headless>::new(iced::Font::DEFAULT, 14.into(), backend)
+                .await
+                .unwrap();
+        let count = |app: &App, renderer: &mut iced::Renderer, steps: usize| {
+            let mut ui = UserInterface::build(app.shell(size), size, Cache::new(), renderer);
+            let mut run = |mut operation: Box<dyn Operation<focusable::Count>>| loop {
+                ui.operate(renderer, &mut black_box(operation.as_mut()));
+                match operation.finish() {
+                    Outcome::Chain(next) => operation = next,
+                    Outcome::Some(count) => break Some(count),
+                    Outcome::None => break None,
+                }
+            };
+            for _ in 0..steps {
+                run(Box::new(scope(WidgetId::new(dialog::ID), focusable::focus_next())));
+            }
+            let inside = run(Box::new(scope(WidgetId::new(dialog::ID), focusable::count())));
+            let all = run(Box::new(focusable::count()));
+            (inside.unwrap(), all.unwrap())
+        };
+        for (steps, focused) in [(1, 0), (2, 1)] {
+            let (inside, _) = count(&app, &mut renderer, steps);
+            assert_eq!((inside.total, inside.focused), (2, Some(focused)));
+        }
+        let (inside, all) = count(&behind, &mut renderer, 1);
+        assert_eq!((inside.total, all.total, all.focused), (0, 1, None));
+
+        // Shortcuts that lead elsewhere rest meanwhile.
+        let _ = app.update(Message::Key(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character("k".into()),
+            modified_key: keyboard::Key::Character("k".into()),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyK),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        }));
+        assert_eq!(app.active, Id::Network);
+    }
+
+    #[test]
+    fn a_click_inside_a_dialog_does_not_close_it() {
+        let (_, id, messages) =
+            dialogs().into_iter().find(|(name, ..)| *name == "vpn-remove").unwrap();
+        let app = with_dialog(id, messages);
+        let sent = |label: &str| -> Vec<Message> {
+            let mut ui = simulate(&app, SIZES[0].1);
+            let _ = ui.click(label).unwrap();
+            ui.into_messages().collect()
+        };
+        assert!(sent("To use it again, you need the file from your provider.").is_empty());
+        let remove = sent("Remove");
+        assert!(
+            matches!(
+                remove.as_slice(),
+                [Message::Panel(panels::Message::Vpn(panels::vpn::Message::Remove(_)))]
+            ),
+            "{remove:?}"
+        );
+        assert!(matches!(sent("Cancel").as_slice(), [Message::CloseDialog]));
+    }
+
+    /// The buttons have to stay in reach in the smallest window, even below a
+    /// long error.
+    #[test]
+    fn dialogs_fit_the_smallest_window() {
+        let size = Size::new(340.0, 420.0);
+        let window = iced::Rectangle::with_size(size);
+        for (name, id, messages) in dialogs() {
+            let mut app = with_dialog(id, messages);
+            let label = match name {
+                "border" | "colour" | "animation" => "Done",
+                "service" | "wifi-saved" => "Close",
+                "display" => "Go back",
+                "layout" | "language" | "app" => continue,
+                _ => "Cancel",
+            };
+            for reason in ["", "nmcli: the connection could not be made. ".repeat(12).as_str()] {
+                if !reason.is_empty() {
+                    app.report(id, reason.to_owned());
+                }
+                let bounds = simulate(&app, size).find(label).unwrap().bounds();
+                assert!(bounds.is_within(&window), "{name}: {label} is at {bounds:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_in_the_dialog_that_caused_it() {
+        let (_, id, messages) = dialogs().into_iter().find(|(n, ..)| *n == "vpn-import").unwrap();
+        let mut app = app();
+        app.active = id;
+        app.report(id, "Something older".into());
+        for message in messages {
+            let _ = app.update(Message::Panel(message));
+        }
+        assert!(simulate(&app, SIZES[0].1).find("Something older").is_err());
+        app.report(id, "No such file".into());
+        assert!(app.has_dialog());
+        assert!(simulate(&app, SIZES[0].1).find("No such file").is_ok());
+    }
+
+    /// Renders every dialog.
+    ///
+    ///     SHOTS=target/shots cargo test dialog_shots -- --ignored
+    #[test]
+    #[ignore = "writes images"]
+    fn dialog_shots() {
+        let dir = PathBuf::from(std::env::var("SHOTS").unwrap_or("target/shots".into()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (dialog, id, messages) in dialogs() {
+            let mut app = with_dialog(id, messages);
+            if let Ok(theme) = std::env::var("THEME") {
+                app.theme = Theme::new(app.library.get(&theme).unwrap().clone());
+            }
+            let smallest = ("smallest", Size::new(340.0, 420.0));
+            for (name, size) in SIZES.into_iter().chain([smallest]) {
+                for renderer in ["tiny-skia", "wgpu"] {
+                    let file = format!("dialog-{dialog}-{name}-{renderer}.png");
+                    let _ = std::fs::remove_file(dir.join(file));
+                }
+                let snapshot = simulate(&app, size).snapshot(&app.theme).unwrap();
+                snapshot.matches_image(dir.join(format!("dialog-{dialog}-{name}"))).unwrap();
+            }
+        }
+    }
+
     /// Renders the steps of a package operation from recordings.
     ///
     ///     SHOTS=target/shots cargo test job_shots -- --ignored
@@ -1026,12 +1490,9 @@ mod tests {
             if *id == Id::Theme && std::env::var_os("EDIT").is_some() {
                 let mut spec = app.theme.spec().clone();
                 spec.name = format!("My {}", spec.name);
-                for message in
-                    [panels::theme::Message::Edit(Box::new(spec)), panels::theme::Message::Role(11)]
-                {
-                    let task = app.update(Message::Panel(panels::Message::Theme(message)));
-                    drive(&mut app, task).await;
-                }
+                let edit = panels::theme::Message::Edit(Box::new(spec));
+                let task = app.update(Message::Panel(panels::Message::Theme(edit)));
+                drive(&mut app, task).await;
             }
             for (name, size) in SIZES {
                 if sizes.as_ref().is_some_and(|keys| !keys.iter().any(|key| key == name)) {

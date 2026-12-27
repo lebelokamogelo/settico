@@ -7,7 +7,7 @@ use crate::icon::Icon;
 use crate::sys::hypr::Value;
 use crate::sys::region::{self, Layout, Layouts};
 use crate::theme::Tone;
-use crate::ui::{Element, Ui};
+use crate::ui::{Dialog, Element, Ui};
 
 const KEYS: &[&str] = &[
     "input.kb_layout",
@@ -143,20 +143,6 @@ impl State {
             "",
             Message::Adding,
         ));
-        if self.adding {
-            let query = self.query.to_lowercase();
-            let matches = self
-                .known
-                .layouts
-                .iter()
-                .filter(move |layout| {
-                    query.is_empty()
-                        || layout.name.to_lowercase().contains(&query)
-                        || layout.code == query
-                })
-                .map(|layout| (layout.name.clone(), false, Message::Add(layout.code.clone())));
-            rows.push(ui.finder(&self.query, Message::Query, matches));
-        }
         ui.group("Layouts", rows)
     }
 }
@@ -181,7 +167,7 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Adding => {
-                self.adding = !self.adding;
+                self.adding = true;
                 self.query.clear();
                 Effect::none()
             }
@@ -197,8 +183,16 @@ impl Panel for State {
                     }
                 })
             }
-            Message::Remove(index) => self.set(|pairs| drop(pairs.remove(index))),
-            Message::Variant(index, variant) => self.set(|pairs| pairs[index].1 = variant),
+            Message::Remove(index) => self.set(|pairs| {
+                if index < pairs.len() {
+                    pairs.remove(index);
+                }
+            }),
+            Message::Variant(index, variant) => self.set(|pairs| {
+                if let Some(pair) = pairs.get_mut(index) {
+                    pair.1 = variant;
+                }
+            }),
             Message::XkbOption(option, on) => {
                 let current = self.options.text("input.kb_options");
                 let mut list: Vec<&str> =
@@ -266,6 +260,30 @@ impl Panel for State {
                 ui.group("Special keys", switches),
             )],
         )
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if !self.adding {
+            return None;
+        }
+        let query = self.query.to_lowercase();
+        let matches = self
+            .known
+            .layouts
+            .iter()
+            .filter(move |layout| {
+                query.is_empty()
+                    || layout.name.to_lowercase().contains(&query)
+                    || layout.code == query
+            })
+            .map(|layout| (layout.name.clone(), false, Message::Add(layout.code.clone())));
+        let list = ui.finder(&self.query, Message::Query, matches);
+        Some(Dialog::new("Add a layout").body(list).flush())
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.adding = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

@@ -229,9 +229,8 @@ pub fn thumbnail(path: &Path) -> Option<Thumbnail> {
     let metadata = std::fs::metadata(path).ok()?;
     let mut hasher = DefaultHasher::new();
     (path, metadata.len(), metadata.modified().ok()).hash(&mut hasher);
-    let cached = super::cache_dir()
-        .join("hyprkontrol/thumbnails")
-        .join(format!("{:016x}.jpg", hasher.finish()));
+    let cached =
+        super::cache_dir().join("settico/thumbnails").join(format!("{:016x}.jpg", hasher.finish()));
 
     let preview = match image::open(&cached) {
         Ok(preview) => preview,
@@ -281,20 +280,57 @@ pub async fn wallpaper() -> Wallpaper {
     }
 }
 
+/// Whether hyprpaper can be told about this file. A `#` starts a comment in its
+/// configuration, and its commands are separated by commas.
+pub fn usable_wallpaper(path: &Path) -> Result<()> {
+    match path.to_str() {
+        Some(text) if !text.contains(['#', ',', '\n']) => Ok(()),
+        _ => Err(Error::new(format!(
+            "hyprpaper cannot open {}. Rename it so that it has no # or comma.",
+            path.display()
+        ))),
+    }
+}
+
+/// Returns `text` with one wallpaper for every monitor. Other settings are kept.
+fn with_wallpaper(text: &str, paper: &Wallpaper) -> String {
+    let mut kept = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let code = line.split('#').next().unwrap_or("").trim();
+        let starts =
+            code.strip_prefix("wallpaper").is_some_and(|rest| rest.trim().starts_with('{'));
+        if inside || starts {
+            inside = !code.ends_with('}');
+        } else {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    let kept = kept.trim_end();
+    let gap = if kept.is_empty() { "" } else { "\n\n" };
+    format!(
+        "{kept}{gap}wallpaper {{\n    monitor  =\n    path     = {}\n    fit_mode = {}\n}}\n",
+        paper.path, paper.fit
+    )
+}
+
 pub fn set_wallpaper(before: &Wallpaper, after: &Wallpaper) -> Change {
-    let write = |paper: &Wallpaper| Op::Write {
-        path: paper_conf(),
-        text: format!(
-            "wallpaper {{\n    monitor  =\n    path     = {}\n    fit_mode = {}\n}}\n",
-            paper.path, paper.fit
-        ),
-        then: vec![Cmd::new("hyprctl").args([
+    let show = |paper: &Wallpaper| {
+        vec![Cmd::new("hyprctl").args([
             "hyprpaper".to_owned(),
             "wallpaper".to_owned(),
             format!(",{},{}", paper.path, paper.fit),
-        ])],
+        ])]
     };
-    Change::new(write(after)).undo(write(before))
+    let path = paper_conf();
+    let old = std::fs::read_to_string(&path);
+    let text = with_wallpaper(old.as_deref().unwrap_or_default(), after);
+    let change = Change::new(Op::Write { path: path.clone(), text, then: show(after) });
+    match old {
+        Ok(text) => change.undo(Op::Write { path, text, then: show(before) }),
+        Err(_) => change,
+    }
 }
 
 /// An installed application, as described by its desktop entry.
@@ -475,6 +511,26 @@ pub fn set_do_not_disturb(on: bool) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_wallpaper_keeps_the_other_settings() {
+        let paper = Wallpaper { path: "/b.png".into(), fit: "contain".into() };
+        let text = "splash = false\n# mine\nwallpaper {\n    monitor =\n    path = /a.png\n}\nipc = true\n";
+        let text = with_wallpaper(text, &paper);
+        assert!(text.starts_with("splash = false\n# mine\nipc = true\n\nwallpaper {"));
+        assert_eq!(conf_value(&text, "path").as_deref(), Some("/b.png"));
+        assert_eq!(text.matches("wallpaper {").count(), 1);
+        // Doing it again changes nothing.
+        assert_eq!(with_wallpaper(&text, &paper), text);
+        assert!(with_wallpaper("", &paper).starts_with("wallpaper {"));
+    }
+
+    #[test]
+    fn refuses_wallpapers_that_hyprpaper_would_misread() {
+        assert!(usable_wallpaper(Path::new("/home/ada/My picture.png")).is_ok());
+        assert!(usable_wallpaper(Path::new("/home/ada/#1.png")).is_err());
+        assert!(usable_wallpaper(Path::new("/home/ada/a,b.png")).is_err());
+    }
 
     #[test]
     fn parses_gsettings() {

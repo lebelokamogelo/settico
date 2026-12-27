@@ -5,7 +5,7 @@ use super::{Effect, Panel};
 use crate::icon::Icon;
 use crate::sys::region::{self, Account, Accounts};
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
 pub struct State {
@@ -13,6 +13,7 @@ pub struct State {
     name: String,
     login: String,
     admin: bool,
+    adding: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +26,7 @@ pub enum Message {
     Admin(String, bool),
     Login(String),
     NewAdmin(bool),
+    Adding,
     Add,
 }
 
@@ -76,8 +78,12 @@ impl Panel for State {
     fn update(&mut self, message: Message) -> Effect<Message> {
         match message {
             Message::Loaded(accounts) => {
+                // A name that is being typed survives a reload.
+                let edited = self.me().is_some_and(|me| me.name != self.name);
                 self.accounts = Some(accounts);
-                self.name = self.me().map(|me| me.name.clone()).unwrap_or_default();
+                if !edited {
+                    self.name = self.me().map(|me| me.name.clone()).unwrap_or_default();
+                }
                 Effect::none()
             }
             Message::Name(name) => {
@@ -104,7 +110,14 @@ impl Panel for State {
                 self.admin = on;
                 Effect::none()
             }
+            Message::Adding => {
+                self.adding = true;
+                self.login.clear();
+                self.admin = false;
+                Effect::none()
+            }
             Message::Add => {
+                self.adding = false;
                 let login = std::mem::take(&mut self.login);
                 Effect::checked(region::add_account(&login, self.admin))
             }
@@ -134,21 +147,7 @@ impl Panel for State {
                 )
             })
             .collect();
-        let valid = region::valid_login(&self.login);
-        let form = column![
-            row![
-                ui.field("Login for a new account", &self.login, Message::Login)
-                    .on_submit_maybe(valid.then_some(Message::Add)),
-                ui.button("Add", Kind::Primary, valid.then_some(Message::Add)),
-            ]
-            .spacing(8)
-            .align_y(Center),
-            row![ui.switch(self.admin, Some(Message::NewAdmin)), ui.text("Administrator")]
-                .spacing(10)
-                .align_y(Center),
-        ]
-        .spacing(10);
-        others.push(ui.cell(form));
+        others.push(ui.link(Icon::Plus, Tone::Accent, "Add an account", "", Message::Adding));
         let everyone =
             ui.group("Everyone. The switch makes someone an administrator.", others);
         let body = match self.me() {
@@ -156,6 +155,28 @@ impl Panel for State {
             None => everyone,
         };
         ui.panel("Accounts", "", None, vec![body])
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if !self.adding {
+            return None;
+        }
+        let ready = region::valid_login(&self.login).then_some(Message::Add);
+        let form = column![
+            ui.field("Login, in small letters", &self.login, Message::Login)
+                .on_submit_maybe(ready.clone()),
+            row![ui.switch(self.admin, Some(Message::NewAdmin)), ui.text("Administrator")]
+                .spacing(10)
+                .align_y(Center),
+        ]
+        .spacing(12);
+        let dialog = Dialog::new("Add an account").hint("A terminal asks for its password");
+        Some(dialog.body(form).action(ui.button("Add", Kind::Primary, ready)))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.adding = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

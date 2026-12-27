@@ -70,7 +70,10 @@ impl Panel for State {
     fn update(&mut self, message: Message) -> Effect<Message> {
         match message {
             Message::Loaded(machine) => {
-                self.hostname.clone_from(&machine.hostname);
+                // A name that is being typed survives a reload.
+                if self.machine.as_ref().is_none_or(|known| known.hostname == self.hostname) {
+                    self.hostname.clone_from(&machine.hostname);
+                }
                 self.machine = Some(*machine);
                 Effect::none()
             }
@@ -127,7 +130,7 @@ impl Panel for State {
             .collect();
         let program = ui.group(
             "This program",
-            vec![ui.value("HyprKontrol", env!("CARGO_PKG_VERSION"))],
+            vec![ui.value("Settico", env!("CARGO_PKG_VERSION"))],
         );
         ui.panel(
             "About",

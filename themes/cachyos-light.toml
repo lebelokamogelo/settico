@@ -1,5 +1,5 @@
 name = "CachyOS Light"
-author = "HyprKontrol"
+author = "Settico"
 base = "cachyos-dark"
 
 [colors]

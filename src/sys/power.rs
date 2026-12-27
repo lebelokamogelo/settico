@@ -8,7 +8,7 @@ use zbus::zvariant::OwnedValue;
 use super::{Change, Cmd, Op, lookup, query, read, read_number};
 
 const SUPPLY: &str = "/sys/class/power_supply";
-const LOGIND_DROP_IN: &str = "/etc/systemd/logind.conf.d/50-hyprkontrol.conf";
+const LOGIND_DROP_IN: &str = "/etc/systemd/logind.conf.d/50-settico.conf";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Battery {
@@ -234,7 +234,7 @@ pub fn logind() -> Logind {
 /// Writes both actions to a drop-in and reloads logind in one authorisation.
 pub fn set_logind(state: &Logind) -> Op {
     let text = format!(
-        "# Written by HyprKontrol\n[Login]\n{LID}={}\n{POWER_KEY}={}\n",
+        "# Written by Settico\n[Login]\n{LID}={}\n{POWER_KEY}={}\n",
         state.lid, state.power_key
     );
     let script =

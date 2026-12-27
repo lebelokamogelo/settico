@@ -4,9 +4,9 @@
 //! hand-written commands, and those are kept: only the `timeout` of the listener
 //! that performs an action is rewritten.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{Change, Cmd, config_dir};
+use super::{Change, Cmd, Op, config_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -133,6 +133,41 @@ pub fn set(text: &str, stage: Stage, seconds: Option<u32>) -> Change {
     Change::write(path(), with_timeout(text, stage, seconds), vec![restart()])
 }
 
+/// A configuration to start from, for when there is none.
+fn first() -> String {
+    let general = "general {\n    lock_cmd = pidof hyprlock || hyprlock\n    \
+        before_sleep_cmd = loginctl lock-session\n    \
+        after_sleep_cmd = hyprctl dispatch 'hl.dsp.dpms(\"on\")'\n}\n";
+    let text = with_timeout(general, Stage::Lock, Some(600));
+    with_timeout(&text, Stage::ScreenOff, Some(660))
+}
+
+pub fn lock_path() -> PathBuf {
+    config_dir().join("hypr/hyprlock.conf")
+}
+
+/// hyprlock does not lock without a configuration, so this copies the one it
+/// comes with when there is none.
+pub fn ensure_lock() -> Option<Cmd> {
+    let example = Path::new("/usr/share/hypr/hyprlock.conf");
+    (!lock_path().exists() && example.is_file()).then(|| {
+        Cmd::new("cp").args([
+            "--no-clobber".to_owned(),
+            example.display().to_string(),
+            lock_path().display().to_string(),
+        ])
+    })
+}
+
+/// Writes a first configuration and starts hypridle with it.
+pub fn set_up() -> Change {
+    let service =
+        |action| Cmd::new("systemctl").args(["--user", action, "--now", "hypridle.service"]);
+    let start = ensure_lock().into_iter().chain([service("enable")]).collect();
+    Change::new(Op::Write { path: path(), text: first(), then: start })
+        .undo(Op::Remove { path: path(), then: vec![service("disable")] })
+}
+
 /// hypridle reads its file only once, at startup.
 pub fn restart() -> Cmd {
     Cmd::new("systemctl").args(["--user", "restart", "hypridle.service"])
@@ -151,6 +186,15 @@ mod tests {
         assert_eq!(timeout(CONF, Stage::Dim), Some(240));
         assert_eq!(timeout(CONF, Stage::Lock), Some(360));
         assert_eq!(timeout(CONF, Stage::Suspend), None);
+    }
+
+    #[test]
+    fn the_first_configuration_can_be_edited_like_any_other() {
+        let text = first();
+        assert_eq!(timeout(&text, Stage::Lock), Some(600));
+        assert_eq!(timeout(&text, Stage::ScreenOff), Some(660));
+        assert_eq!(timeout(&text, Stage::Suspend), None);
+        assert_eq!(text.matches('{').count(), text.matches('}').count());
     }
 
     #[test]

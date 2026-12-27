@@ -1,11 +1,11 @@
 [package]
-name = "hyprkontrol"
+name = "settico"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "System settings for CachyOS on Hyprland"
 license = "MIT"
-repository = "https://github.com/lebelokamogelo/HyprKontrol"
+repository = "https://github.com/lebelokamogelo/settico"
 
 [dependencies]
 iced = { version = "0.14", features = ["svg", "canvas", "tokio", "image-without-codecs", "advanced"] }

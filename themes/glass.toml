@@ -1,6 +1,6 @@
 # Translucent surfaces. Enable blur in Hyprland to see it through.
 name = "Glass"
-author = "HyprKontrol"
+author = "Settico"
 base = "cachyos-dark"
 
 [colors]

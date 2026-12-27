@@ -1,5 +1,6 @@
 //! The unit of work a panel hands to the application.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use super::{Cmd, Result, edit, hypr, network, vpn};
@@ -14,6 +15,12 @@ pub enum Op {
     Write {
         path: PathBuf,
         text: String,
+        then: Vec<Cmd>,
+    },
+    /// Removes a file that was not there before, which is what undoing its
+    /// creation means.
+    Remove {
+        path: PathBuf,
         then: Vec<Cmd>,
     },
     /// Joining a network is the one write that goes over D-Bus, because nmcli
@@ -32,6 +39,13 @@ impl Op {
                 edit::write_atomic(&path, &text)?;
                 run(&then).await
             }
+            Op::Remove { path, then } => {
+                match std::fs::remove_file(&path) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                    _ => {}
+                }
+                run(&then).await
+            }
             Op::Join(join) => join.activate().await,
             Op::ImportVpn(import) => import.run().await,
         }
@@ -47,6 +61,7 @@ impl Op {
                 edits.iter().map(hypr::Edit::describe).collect::<Vec<_>>().join(", ")
             }
             Op::Write { path, .. } => format!("edit {}", tilde(path)),
+            Op::Remove { path, .. } => format!("rm {}", tilde(path)),
             Op::Join(join) => join.describe(),
             Op::ImportVpn(import) => import.describe(),
         }
@@ -91,13 +106,43 @@ impl Change {
         self
     }
 
-    /// Rewrites a file, with Undo restoring its current contents.
+    /// Rewrites a file, with Undo restoring its current contents. A file that
+    /// is new is removed again.
     pub fn write(path: PathBuf, text: String, then: Vec<Cmd>) -> Self {
-        let before = std::fs::read_to_string(&path).unwrap_or_default();
-        Self::new(Op::Write { path: path.clone(), text, then: then.clone() }).undo(Op::Write {
-            path,
-            text: before,
-            then,
-        })
+        let before = std::fs::read_to_string(&path);
+        let change = Self::new(Op::Write { path: path.clone(), text, then: then.clone() });
+        match before {
+            Ok(text) => change.undo(Op::Write { path, text, then }),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                change.undo(Op::Remove { path, then })
+            }
+            // Undo must not replace what could not be read with nothing.
+            Err(_) => change,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn undo_removes_a_new_file_and_restores_an_old_one() {
+        let dir = std::env::temp_dir().join(format!("settico-op-{}", std::process::id()));
+        let path = dir.join("app.desktop");
+        let write = |text: &str| Change::write(path.clone(), text.to_owned(), vec![]);
+
+        let first = write("one");
+        first.apply.apply().await.unwrap();
+        let second = write("two");
+        second.apply.apply().await.unwrap();
+        second.undo.unwrap().apply().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
+        let undo = first.undo.unwrap();
+        undo.clone().apply().await.unwrap();
+        assert!(!path.exists());
+        // It is what was asked for, even when someone else was faster.
+        undo.apply().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

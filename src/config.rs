@@ -56,7 +56,7 @@ impl Default for Config {
 }
 
 fn path() -> PathBuf {
-    config_dir().join("hyprkontrol/config.toml")
+    config_dir().join("settico/config.toml")
 }
 
 impl Config {

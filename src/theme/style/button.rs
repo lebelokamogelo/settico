@@ -91,6 +91,15 @@ pub fn row(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// Item of a list inside a dialog.
+pub fn entry(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let (c, r) = (theme.colors(), theme.metrics().control_radius * 0.75);
+        let background = if on { Some(c.raised) } else { hot(status).then(|| fade(c.raised, 0.5)) };
+        solid(background, c.text, r)
+    }
+}
+
 pub fn segment(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let (c, r) = (theme.colors(), theme.metrics().control_radius * 0.75);

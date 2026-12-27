@@ -119,7 +119,9 @@ pub fn valid_port(text: &str) -> bool {
     let port = |p: &str| p.parse::<u16>().is_ok_and(|n| n > 0);
     !text.is_empty()
         && text.split(',').all(|part| match part.split_once(':') {
-            Some((low, high)) => port(low) && port(high),
+            Some((low, high)) => {
+                port(low) && port(high) && low.parse::<u16>().ok() < high.parse::<u16>().ok()
+            }
             None => port(part),
         })
 }
@@ -127,6 +129,12 @@ pub fn valid_port(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_ranges_go_upwards() {
+        assert!(valid_port("8000:8010"));
+        assert!(!valid_port("8010:8000"));
+    }
 
     #[test]
     fn rules_round_trip_to_commands() {

@@ -6,13 +6,18 @@ use crate::icon::Icon;
 use crate::sys::network::{self, AccessPoint, Auth, Connection, Join, Network, Security};
 use crate::sys::{Change, Result, rfkill};
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
 pub struct State {
     network: Option<Result<Network>>,
-    selected: Option<String>,
+    /// The network whose dialog is open. A copy, because weak networks come and
+    /// go between scans and must not take a half typed password with them.
+    selected: Option<AccessPoint>,
+    /// Identifier and name of the profile about to be forgotten.
+    forgetting: Option<(String, String)>,
     password: String,
+    revealed: bool,
     identity: String,
     skip_certificate: bool,
     scanning: bool,
@@ -27,11 +32,13 @@ pub enum Message {
     Scanned,
     Select(String),
     Password(String),
+    Reveal,
     Identity(String),
     CheckCertificate(bool),
     Join(String, Security),
     Up(String),
     Down(String),
+    AskForget(String, String),
     Forget(String),
     Autoconnect(String, bool),
 }
@@ -72,7 +79,6 @@ impl State {
     }
 
     fn access_point<'a>(
-        &'a self,
         ui: Ui<'a>,
         ap: &'a AccessPoint,
         known: Option<&'a Connection>,
@@ -89,11 +95,7 @@ impl State {
             (false, None) => ap.security.label(),
         };
         let hint = if ap.five_ghz { format!("{state}, 5 GHz") } else { state.to_owned() };
-        let row = ui.link(icon, tone, ap.ssid.as_str(), hint, Message::Select(ap.ssid.clone()));
-        if self.selected.as_deref() != Some(ap.ssid.as_str()) {
-            return row;
-        }
-        column![row, ui.cell(self.details(ui, ap, known))].into()
+        ui.link(icon, tone, ap.ssid.as_str(), hint, Message::Select(ap.ssid.clone()))
     }
 
     fn details<'a>(
@@ -101,7 +103,8 @@ impl State {
         ui: Ui<'a>,
         ap: &'a AccessPoint,
         known: Option<&'a Connection>,
-    ) -> Element<'a, Message> {
+    ) -> Dialog<'a, Message> {
+        let dialog = Dialog::new(ap.ssid.as_str());
         if let Some(connection) = known {
             let uuid = connection.uuid.clone();
             let connect = if ap.active {
@@ -109,7 +112,8 @@ impl State {
             } else {
                 ui.button("Connect", Kind::Primary, Some(Message::Up(uuid.clone())))
             };
-            let forget = ui.button("Forget", Kind::Danger, Some(Message::Forget(uuid.clone())));
+            let ask = Message::AskForget(uuid.clone(), connection.name.clone());
+            let forget = ui.button("Forget", Kind::Danger, Some(ask));
             let auto = row![
                 ui.switch(
                     connection.autoconnect,
@@ -119,26 +123,28 @@ impl State {
             ]
             .spacing(10)
             .align_y(iced::Center);
-            return ui.actions(vec![connect, forget, auto.into()]);
+            let state = if ap.active { "Connected" } else { "Saved" };
+            return dialog.hint(state).body(auto).close("Close").action(forget).action(connect);
         }
         let join = || Message::Join(ap.ssid.clone(), ap.security);
         let button =
             ui.button("Connect", Kind::Primary, self.can_join(ap.security).then(join));
-        let password = ui
-            .field("Password", &self.password, Message::Password)
-            .secure(true)
-            .on_submit_maybe(self.can_join(ap.security).then(join));
+        let password = ui.secret(
+            "Password",
+            &self.password,
+            self.revealed,
+            Message::Password,
+            self.can_join(ap.security).then(join),
+            Message::Reveal,
+        );
         match ap.security {
-            Security::Open => column![
-                ui.small("Anyone nearby can read unencrypted traffic on this network."),
-                ui.actions(vec![button]),
-            ]
-            .spacing(10)
-            .into(),
+            Security::Open => dialog
+                .hint("Anyone nearby can read unencrypted traffic on this network.")
+                .action(button),
             Security::Psk | Security::Sae => {
-                row![password, button].spacing(8).align_y(iced::Center).into()
+                dialog.hint(ap.security.label()).body(password).action(button)
             }
-            Security::Enterprise => column![
+            Security::Enterprise => dialog.hint(ap.security.label()).action(button).body(column![
                 ui.field("User name", &self.identity, Message::Identity),
                 password,
                 row![
@@ -151,16 +157,12 @@ impl State {
                     "Without the check, a fake access point can collect your password. \
                      Turn it off only if your organisation says so."
                 ),
-                ui.actions(vec![button]),
             ]
-            .spacing(10)
-            .into(),
-            Security::Legacy => ui
-                .small(
-                    "This network uses WEP, which can be broken in minutes. \
-                     Connect with nmcli if you must.",
-                )
-                .into(),
+            .spacing(10)),
+            Security::Legacy => dialog.hint(
+                "This network uses WEP, which can be broken in minutes. \
+                 Connect with nmcli if you must.",
+            ),
         }
     }
 
@@ -179,7 +181,7 @@ impl State {
                 network
                     .access_points
                     .iter()
-                    .map(|ap| self.access_point(ui, ap, network.known(&ap.ssid))),
+                    .map(|ap| Self::access_point(ui, ap, network.known(&ap.ssid))),
             );
         }
         ui.group("", rows)
@@ -211,7 +213,7 @@ impl State {
             .filter(|c| c.is_wifi() && c.name != network::HOTSPOT)
             .filter(|c| !network.access_points.iter().any(|ap| ap.ssid == c.name))
             .map(|c| {
-                let forget = Message::Forget(c.uuid.clone());
+                let forget = Message::AskForget(c.uuid.clone(), c.name.clone());
                 ui.row(
                     c.name.as_str(),
                     "Out of range",
@@ -253,11 +255,20 @@ impl Panel for State {
             }
             Message::Select(ssid) => {
                 self.password.clear();
-                self.selected = (self.selected.as_ref() != Some(&ssid)).then_some(ssid);
+                self.revealed = false;
+                // Trusting one network must not carry over to the next.
+                self.skip_certificate = false;
+                self.selected = self.network().and_then(|network| {
+                    network.access_points.iter().find(|ap| ap.ssid == ssid).cloned()
+                });
                 Effect::none()
             }
             Message::Password(password) => {
                 self.password = password;
+                Effect::none()
+            }
+            Message::Reveal => {
+                self.revealed = !self.revealed;
                 Effect::none()
             }
             Message::Identity(identity) => {
@@ -268,12 +279,27 @@ impl Panel for State {
                 self.skip_certificate = !on;
                 Effect::none()
             }
-            Message::Join(ssid, security) => self.join(ssid, security),
-            Message::Up(uuid) => Effect::run(network::up(&uuid)),
+            Message::Join(ssid, security) => {
+                self.selected = None;
+                self.join(ssid, security)
+            }
+            Message::Up(uuid) => {
+                self.selected = None;
+                Effect::run(network::up(&uuid))
+            }
             Message::Down(uuid) => {
+                self.selected = None;
                 Effect::change(Change::new(network::down(&uuid)).undo(network::up(&uuid)))
             }
-            Message::Forget(uuid) => Effect::run(network::forget(&uuid)),
+            Message::AskForget(uuid, name) => {
+                self.forgetting = Some((uuid, name));
+                Effect::none()
+            }
+            Message::Forget(uuid) => {
+                self.forgetting = None;
+                self.selected = None;
+                Effect::run(network::forget(&uuid))
+            }
             Message::Autoconnect(uuid, on) => Effect::change(
                 Change::new(network::set_autoconnect(&uuid, on))
                     .undo(network::set_autoconnect(&uuid, !on)),
@@ -320,6 +346,30 @@ impl Panel for State {
         )
     }
 
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if let Some((uuid, name)) = &self.forgetting {
+            return Some(Dialog::confirm(
+                ui,
+                format!("Forget {name}?"),
+                "Its password is deleted. You need it again to connect.",
+                "Forget",
+                Message::Forget(uuid.clone()),
+            ));
+        }
+        let network = self.network()?;
+        let selected = self.selected.as_ref()?;
+        let current = network.access_points.iter().find(|ap| ap.ssid == selected.ssid);
+        Some(self.details(ui, current.unwrap_or(selected), network.known(&selected.ssid)))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        if self.forgetting.take().is_none() {
+            self.selected = None;
+            self.password.clear();
+        }
+        Effect::none()
+    }
+
     fn summary(&self) -> String {
         let Some(network) = self.network() else { return String::new() };
         let wired = network.wired_device().filter(|device| device.state == "connected");
@@ -333,5 +383,45 @@ impl Panel for State {
 
     fn watch(&self) -> Watch {
         Watch::Command(&["nmcli", "monitor"])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded(ssids: &[&str]) -> Message {
+        let point = |ssid: &&str| AccessPoint {
+            ssid: (*ssid).to_owned(),
+            signal: 50,
+            security: Security::Enterprise,
+            active: false,
+            five_ghz: false,
+        };
+        let access_points = ssids.iter().map(point).collect();
+        Message::Loaded(Box::new(Ok(Network { access_points, ..Network::default() })))
+    }
+
+    #[test]
+    fn a_network_that_drops_out_keeps_its_password_field() {
+        let mut state = State::default();
+        let _ = state.update(loaded(&["a", "b"]));
+        let _ = state.update(Message::Select("a".into()));
+        let _ = state.update(Message::Password("half".into()));
+        let _ = state.update(loaded(&["b"]));
+        assert!(state.selected.is_some());
+        assert_eq!(state.password, "half");
+        let _ = state.dismiss();
+        assert!(state.password.is_empty(), "the password must not linger");
+    }
+
+    #[test]
+    fn skipping_the_certificate_does_not_carry_over() {
+        let mut state = State::default();
+        let _ = state.update(loaded(&["a", "b"]));
+        let _ = state.update(Message::Select("a".into()));
+        let _ = state.update(Message::CheckCertificate(false));
+        let _ = state.update(Message::Select("b".into()));
+        assert!(!state.skip_certificate);
     }
 }

@@ -9,6 +9,7 @@ pub mod bluetooth;
 pub mod cmd;
 pub mod desktop;
 pub mod edit;
+pub mod files;
 pub mod hypr;
 pub mod idle;
 pub mod levels;

@@ -3,7 +3,8 @@ use serde_json::{Value, json};
 
 use super::{Effect, Panel};
 use crate::icon::Icon;
-use crate::sys::{Cmd, desktop, packages};
+use crate::sys::services::{self, Scope};
+use crate::sys::{Cmd, desktop, installed, packages};
 use crate::ui::{Element, Kind, Ui};
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ pub enum Message {
     Clear,
     Test,
     Install,
+    Start,
 }
 
 const HORIZONTAL: [(&str, &str); 3] = [("left", "Left"), ("center", "Centre"), ("right", "Right")];
@@ -94,9 +96,12 @@ impl Panel for State {
             },
             Message::Clear => Effect::run(Cmd::new("swaync-client").arg("--close-all")),
             Message::Test => Effect::run(
-                Cmd::new("notify-send").args(["HyprKontrol", "This is a test notification"]),
+                Cmd::new("notify-send").args(["Settico", "This is a test notification"]),
             ),
             Message::Install => Effect::session(packages::install(&["swaync"])),
+            Message::Start => {
+                Effect::change(services::set_active(Scope::User, "swaync.service", true))
+            }
         }
     }
 
@@ -110,11 +115,16 @@ impl Panel for State {
             ui.button("Clear all", Kind::Secondary, self.dnd.map(|_| Message::Clear)),
         ]);
         let Some(dnd) = self.dnd else {
+            let (label, message) = if installed("swaync") {
+                ("Start SwayNC", Message::Start)
+            } else {
+                ("Install SwayNC", Message::Install)
+            };
             let empty = ui.empty(
                 Icon::Bell,
                 "SwayNC is not running",
                 "This panel manages the notification centre that CachyOS ships for Hyprland.",
-                Some(ui.button("Install SwayNC", Kind::Primary, Some(Message::Install))),
+                Some(ui.button(label, Kind::Primary, Some(message))),
             );
             return ui.panel(TITLE, "", None, vec![empty]);
         };

@@ -7,13 +7,14 @@ use super::home::Tile;
 use super::{Effect, Id, Panel, Request, Section};
 use crate::config::Config;
 use crate::icon::Icon;
-use crate::sys::{self, Cmd};
+use crate::sys::{self, Cmd, files};
 use crate::theme::color::READABLE;
 use crate::theme::library::{self, Library};
 use crate::theme::spec::{KNOBS, ROLES};
 use crate::theme::{Spec, Tone, style};
 use crate::ui::color::{ColorEdit, ColorMessage};
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::files::{PickMessage, Picker};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -29,8 +30,10 @@ pub struct State {
     draft: Option<Spec>,
     role: Option<usize>,
     color: ColorEdit,
-    import: String,
-    confirm_delete: bool,
+    /// Chooses a theme file to import.
+    picker: Option<Picker>,
+    /// Name and file of the theme about to be deleted.
+    deleting: Option<(String, PathBuf)>,
     fonts: (Vec<String>, Vec<String>),
 }
 
@@ -50,10 +53,11 @@ pub enum Message {
     MonoFont(Font),
     Save,
     Discard,
-    AskDelete(bool),
+    AskDelete(String, PathBuf),
     Delete(PathBuf),
     OpenFolder,
-    ImportPath(String),
+    Importing,
+    Pick(PickMessage),
     Import,
     Configure(Box<Config>),
     Settled,
@@ -162,22 +166,11 @@ impl State {
         let edit = if current.path.is_some() { "Edit" } else { "Copy and edit" };
         let mut controls =
             vec![ui.button(edit, Kind::Primary, Some(Message::Edit(Box::new(copy(ui)))))];
-        match (&current.path, self.confirm_delete) {
-            (Some(path), true) => controls.extend([
-                ui.button(
-                    "Delete for good",
-                    Kind::Danger,
-                    Some(Message::Delete(path.clone())),
-                ),
-                ui.button("Keep", Kind::Secondary, Some(Message::AskDelete(false))),
-            ]),
-            (Some(_), false) => controls.push(ui.button(
-                "Delete",
-                Kind::Danger,
-                Some(Message::AskDelete(true)),
-            )),
-            (None, _) => {}
+        if let Some(path) = &current.path {
+            let ask = Message::AskDelete(current.name.clone(), path.clone());
+            controls.push(ui.button("Delete", Kind::Danger, Some(ask)));
         }
+        controls.push(ui.button("Import", Kind::Secondary, Some(Message::Importing)));
         controls.push(ui.button("Open theme folder", Kind::Secondary, Some(Message::OpenFolder)));
         body.push(ui.group(
             "",
@@ -190,23 +183,6 @@ impl State {
                         format!("By {}", current.author)
                     },
                     ui.actions(controls),
-                ),
-                ui.cell(
-                    row![
-                        ui.field(
-                            "Path to a theme file from someone else",
-                            &self.import,
-                            Message::ImportPath
-                        )
-                        .on_submit(Message::Import),
-                        ui.button(
-                            "Import",
-                            Kind::Secondary,
-                            (!self.import.trim().is_empty()).then_some(Message::Import)
-                        ),
-                    ]
-                    .spacing(8)
-                    .align_y(Center),
                 ),
             ],
         ));
@@ -272,7 +248,6 @@ impl State {
         let mut roles = Vec::new();
         for (index, role) in ROLES.iter().enumerate() {
             let color = (role.get)(&draft.colors);
-            let selected = self.role == Some(index);
             let content = row![
                 ui.swatch(color, None),
                 column![ui.text(role.label), ui.small(role.hint)].width(Fill),
@@ -286,11 +261,7 @@ impl State {
                 .width(Fill)
                 .style(style::row)
                 .on_press(Message::Role(index));
-            roles.push(if selected {
-                column![line, ui.cell(self.color.view(ui, true, Message::Color))].into()
-            } else {
-                line.into()
-            });
+            roles.push(line.into());
         }
 
         let checks = draft
@@ -540,7 +511,6 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Use(config) => {
-                self.confirm_delete = false;
                 Effect::request(Request::Configure(config))
             }
             Message::Configure(config) => Effect::request(Request::Configure(config)),
@@ -550,8 +520,8 @@ impl Panel for State {
                 self.preview()
             }
             Message::Role(index) => {
-                self.role = (self.role != Some(index)).then_some(index);
-                if let (Some(index), Some(draft)) = (self.role, &self.draft) {
+                if let Some(draft) = &self.draft {
+                    self.role = Some(index);
                     self.color = ColorEdit::new((ROLES[index].get)(&draft.colors));
                 }
                 Effect::none()
@@ -589,12 +559,12 @@ impl Panel for State {
                 self.draft = None;
                 Effect::request(Request::ReloadThemes)
             }
-            Message::AskDelete(ask) => {
-                self.confirm_delete = ask;
+            Message::AskDelete(name, path) => {
+                self.deleting = Some((name, path));
                 Effect::none()
             }
             Message::Delete(path) => {
-                self.confirm_delete = false;
+                self.deleting = None;
                 match std::fs::remove_file(&path) {
                     Ok(()) => Effect::request(Request::ReloadThemes),
                     Err(error) => Effect::request(Request::Report(error.into())),
@@ -607,19 +577,24 @@ impl Panel for State {
                 }
                 Effect::run(Cmd::new("xdg-open").arg(dir.display().to_string()).detached())
             }
-            Message::ImportPath(path) => {
-                self.import = path;
-                Effect::none()
+            Message::Importing => {
+                let accept = |path: &std::path::Path| path.extension().is_some_and(|e| e == "toml");
+                let (picker, read) = Picker::new(accept, "theme files", files::downloads());
+                self.picker = Some(picker);
+                Effect::task(read.map(Message::Pick))
             }
+            Message::Pick(message) => match &mut self.picker {
+                Some(picker) => Effect::task(picker.update(message).map(Message::Pick)),
+                None => Effect::none(),
+            },
             Message::Import => {
                 let dir = library::dir();
-                let source = match self.import.trim().strip_prefix("~/") {
-                    Some(rest) => sys::home().join(rest),
-                    None => PathBuf::from(self.import.trim()),
+                let Some(source) = self.picker.as_ref().and_then(Picker::selected) else {
+                    return Effect::none();
                 };
-                match Library::load(&dir).import(&dir, &source) {
+                match Library::load(&dir).import(&dir, source) {
                     Ok(id) => {
-                        self.import.clear();
+                        self.picker = None;
                         let mut config = Config::load();
                         config.follow_desktop = false;
                         config.theme = id;
@@ -658,6 +633,32 @@ impl Panel for State {
             Tab::Layout => self.layout(ui),
         };
         ui.panel("Theme", "How this program looks and what it shows", Some(tabs), body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if let (Some(index), Some(_)) = (self.role, &self.draft) {
+            let role = &ROLES[index];
+            let color = self.color.view(ui, true, Message::Color);
+            return Some(Dialog::new(role.label).hint(role.hint).body(color).close("Done"));
+        }
+        if let Some((name, path)) = &self.deleting {
+            return Some(Dialog::confirm(
+                ui,
+                format!("Delete {name}?"),
+                "Its file is deleted for good.",
+                "Delete",
+                Message::Delete(path.clone()),
+            ));
+        }
+        let picker = self.picker.as_ref()?;
+        Some(picker.dialog(ui, "Import a theme", "Import", Message::Pick, Some(Message::Import)))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.role = None;
+        self.deleting = None;
+        self.picker = None;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

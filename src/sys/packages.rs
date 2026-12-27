@@ -69,7 +69,7 @@ pub fn record_check() {
 }
 
 fn check_record() -> PathBuf {
-    super::cache_dir().join("hyprkontrol/checked")
+    super::cache_dir().join("settico/checked")
 }
 
 /// When the mirrors were last asked for updates, by this program or another.
@@ -122,7 +122,9 @@ pub fn ago(time: SystemTime) -> String {
         0..=1 => "just now".to_owned(),
         2..=59 => plural(minutes, "minute"),
         60..=1439 => plural(minutes / 60, "hour"),
-        _ => plural(minutes / 1440, "day"),
+        1440..=86_399 => plural(minutes / 1440, "day"),
+        86_400..=1_051_199 => plural(minutes / 43_200, "month"),
+        _ => plural(minutes / 525_600, "year"),
     }
 }
 
@@ -485,7 +487,7 @@ mod tests {
 
     #[test]
     fn a_sync_is_dated_by_when_it_arrived() {
-        let dir = std::env::temp_dir().join(format!("hyprkontrol-sync-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("settico-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(synced(&dir), None);
         std::fs::create_dir_all(dir.join("sync")).unwrap();

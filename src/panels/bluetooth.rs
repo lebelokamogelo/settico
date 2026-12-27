@@ -8,7 +8,7 @@ use crate::sys::bluetooth::{self, Block, Bluetooth, Device};
 use crate::sys::services::{self, Scope};
 use crate::sys::{Change, Op, Result};
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 const SCAN_SECONDS: u32 = 15;
 
@@ -16,6 +16,8 @@ const SCAN_SECONDS: u32 = 15;
 pub struct State {
     bluetooth: Option<Result<Bluetooth>>,
     scanning: bool,
+    /// Address and name of the device about to be removed.
+    removing: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,7 @@ pub enum Message {
     Disconnect(String),
     Pair(String),
     Trust(String, bool),
+    AskRemove(String, String),
     Remove(String),
     StartService,
 }
@@ -63,10 +66,11 @@ fn paired<'a>(ui: Ui<'a>, device: &'a Device) -> Element<'a, Message> {
         ui.button("Connect", Kind::Secondary, Some(Message::Connect(address.clone())))
     };
     let trust = address.clone();
+    let remove = Message::AskRemove(address, device.name.clone());
     let controls = ui.actions(vec![
         connect,
         ui.switch(device.trusted, Some(move |on| Message::Trust(trust.clone(), on))),
-        ui.icon_button(Icon::Close, Tone::Mute, Some(Message::Remove(address))),
+        ui.icon_button(Icon::Close, Tone::Mute, Some(remove)),
     ]);
     let tone = if device.connected { Tone::Accent } else { Tone::Mute };
     ui.icon_row(device_icon(device), tone, device.name.as_str(), hint, controls)
@@ -112,7 +116,14 @@ impl Panel for State {
             Message::Trust(address, on) => Effect::change(
                 Change::new(bluetooth::trust(&address, on)).undo(bluetooth::trust(&address, !on)),
             ),
-            Message::Remove(address) => Effect::run(bluetooth::remove(&address)),
+            Message::AskRemove(address, name) => {
+                self.removing = Some((address, name));
+                Effect::none()
+            }
+            Message::Remove(address) => {
+                self.removing = None;
+                Effect::run(bluetooth::remove(&address))
+            }
             Message::StartService => {
                 Effect::change(services::set_now(Scope::System, "bluetooth.service", true))
             }
@@ -198,6 +209,22 @@ impl Panel for State {
             }
         }
         ui.panel("Bluetooth", self.summary(), Some(scan), body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let (address, name) = self.removing.as_ref()?;
+        Some(Dialog::confirm(
+            ui,
+            format!("Remove {name}?"),
+            "To use it again, you have to pair it again.",
+            "Remove",
+            Message::Remove(address.clone()),
+        ))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.removing = None;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

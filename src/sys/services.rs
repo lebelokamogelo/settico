@@ -234,7 +234,7 @@ pub fn sysctls() -> Vec<Sysctl> {
         .collect()
 }
 
-const SYSCTL_FILE: &str = "/etc/sysctl.d/99-hyprkontrol.conf";
+const SYSCTL_FILE: &str = "/etc/sysctl.d/99-settico.conf";
 
 /// Persists a parameter and loads it in one authorisation. Values written
 /// earlier by this program are kept.

@@ -4,7 +4,7 @@ use super::{Effect, Panel};
 use crate::icon::Icon;
 use crate::sys::desktop::{self, App, ROLES, Startup};
 use crate::theme::Tone;
-use crate::ui::{Element, Ui};
+use crate::ui::{Dialog, Element, Ui};
 
 #[derive(Debug, Clone, Default)]
 pub struct Data {
@@ -53,12 +53,12 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Default(index, app) => {
-                let before = self.data.as_ref().map_or("", |data| &data.defaults[index]);
+                let before = self.data.as_ref().and_then(|data| data.defaults.get(index)).map_or("", String::as_str);
                 Effect::change(desktop::set_default_app(&ROLES[index], before, &app.id))
             }
             Message::Startup(file, on) => Effect::change(desktop::set_startup(&file, on)),
             Message::Adding => {
-                self.adding = !self.adding;
+                self.adding = true;
                 self.query.clear();
                 Effect::none()
             }
@@ -82,17 +82,17 @@ impl Panel for State {
             .iter()
             .enumerate()
             .map(|(index, role)| {
-                let current = &data.defaults[index];
+                let current = data.defaults.get(index).map_or("", String::as_str);
                 let options: Vec<App> = data
                     .apps
                     .iter()
-                    .filter(|app| app.id == *current || app.mime.iter().any(|m| m == role.mime[0]))
+                    .filter(|app| app.id == current || app.mime.iter().any(|m| m == role.mime[0]))
                     .cloned()
                     .collect();
                 if options.is_empty() {
                     return ui.value(role.label, "No app installed");
                 }
-                let selected = options.iter().find(|app| app.id == *current).cloned();
+                let selected = options.iter().find(|app| app.id == current).cloned();
                 ui.row(
                     role.label,
                     "",
@@ -120,15 +120,6 @@ impl Panel for State {
             })
             .collect();
         startup.push(ui.link(Icon::Plus, Tone::Accent, "Add an app", "", Message::Adding));
-        if self.adding {
-            let query = self.query.to_lowercase();
-            let matches = data
-                .apps
-                .iter()
-                .filter(move |app| query.is_empty() || app.name.to_lowercase().contains(&query))
-                .map(|app| (app.name.clone(), false, Message::Add(app.clone())));
-            startup.push(ui.finder(&self.query, Message::Query, matches));
-        }
         ui.panel(
             TITLE,
             "",
@@ -138,6 +129,23 @@ impl Panel for State {
                 ui.group("Start when you log in", startup),
             )],
         )
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let data = self.data.as_ref().filter(|_| self.adding)?;
+        let query = self.query.to_lowercase();
+        let matches = data
+            .apps
+            .iter()
+            .filter(move |app| query.is_empty() || app.name.to_lowercase().contains(&query))
+            .map(|app| (app.name.clone(), false, Message::Add(app.clone())));
+        let list = ui.finder(&self.query, Message::Query, matches);
+        Some(Dialog::new("Add an app").hint("It starts when you log in").body(list).flush())
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.adding = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

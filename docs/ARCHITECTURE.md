@@ -72,7 +72,7 @@ It carries on without focus, so it must wait for events and not poll.
 ## Hyprland
 
 `hyprctl eval` runs Lua in the compositor, so edits take effect at once. They are
-then recorded in `hyprland.json`, from which `config/hyprkontrol.lua` is
+then recorded in `hyprland.json`, from which `config/settico.lua` is
 generated.
 
 The order is fixed: evaluate first, record second. A value Hyprland refuses must
@@ -90,6 +90,20 @@ iced's widget catalogs and is the only source of colour.
 
 Views get a `Ui`, which carries the theme, the preferences and the available
 width. Panels are composed from its methods and contain no styling of their own.
+
+## Dialogs
+
+Forms, details and questions open on top of a panel and never inside it, so that
+nothing moves. A panel returns a `Dialog` from `Panel::dialog` while it has
+something to ask, and forgets about it in `Panel::dismiss`. The application draws
+the frame, keeps the keyboard inside it, and closes it on Escape or a click
+beside it. A failure is shown in the dialog that caused it.
+
+Use `Dialog::confirm` before anything that Undo cannot bring back.
+
+To ask for a file, keep a `ui::files::Picker` and return its `dialog`. It browses
+inside the window, because a file dialog of the desktop is a second window that
+the compositor tiles beside this one. `sys::files` does the reading.
 
 ## Adding a panel
 
@@ -156,6 +170,9 @@ because they need real hardware or a running desktop, or write images:
 ```sh
 # Render panels with live data. Reads only.
 SHOTS=target/shots cargo test screenshots -- --ignored
+
+# Render every dialog.
+SHOTS=target/shots cargo test dialog_shots -- --ignored
 
 # Render the steps of a package operation from recordings.
 SHOTS=target/shots cargo test job_shots -- --ignored

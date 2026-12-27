@@ -22,7 +22,7 @@ use crate::icon::Icon;
 use crate::sys::levels::{Source, Watcher};
 use crate::sys::{self, Change, Cmd, Op, Session};
 use crate::theme::Spec;
-use crate::ui::{Element, Ui};
+use crate::ui::{Dialog, Element, Ui};
 
 /// What keeps a visible panel up to date. Hidden panels do no work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,6 +131,17 @@ pub trait Panel: Default {
     fn update(&mut self, message: Self::Message) -> Effect<Self::Message>;
 
     fn view<'a>(&'a self, ui: Ui<'a>) -> Element<'a, Self::Message>;
+
+    /// What the panel asks on top of itself, if anything. Forms and details
+    /// belong here, so that opening them does not move the rest of the panel.
+    fn dialog<'a>(&'a self, _ui: Ui<'a>) -> Option<Dialog<'a, Self::Message>> {
+        None
+    }
+
+    /// Closes the dialog without an answer.
+    fn dismiss(&mut self) -> Effect<Self::Message> {
+        Effect::none()
+    }
 
     /// Current state in a few words, shown in the sidebar.
     fn summary(&self) -> String {
@@ -314,6 +325,16 @@ macro_rules! panels {
 
             pub fn view<'a>(&'a self, id: Id, ui: Ui<'a>) -> Element<'a, Message> {
                 match id { $(Id::$id => self.$module.view(ui).map(Message::$id)),* }
+            }
+
+            pub fn dialog<'a>(&'a self, id: Id, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+                match id {
+                    $(Id::$id => self.$module.dialog(ui).map(|d| d.map(Message::$id))),*
+                }
+            }
+
+            pub fn dismiss(&mut self, id: Id) -> Effect<Message> {
+                match id { $(Id::$id => self.$module.dismiss().map(Message::$id)),* }
             }
 
             pub fn summary(&self, id: Id) -> String {

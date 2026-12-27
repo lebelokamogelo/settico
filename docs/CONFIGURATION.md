@@ -5,7 +5,7 @@ who keep their configuration under version control.
 
 ## Preferences
 
-`~/.config/hyprkontrol/config.toml`
+`~/.config/settico/config.toml`
 
 ```toml
 theme = "cachyos-dark"
@@ -31,7 +31,7 @@ tiles = ["wifi", "bluetooth", "power", "firewall", "dnd", "night-light", "keep-a
 receipt = true
 ```
 
-Panel names are printed by `hyprkontrol --list`. The available tiles are
+Panel names are printed by `settico --list`. The available tiles are
 `wifi`, `bluetooth`, `power`, `firewall`, `dnd`, `night-light`, `keep-awake`,
 `scheduler`, `dark` and `mute`.
 
@@ -47,34 +47,34 @@ Panel names are printed by `hyprkontrol --list`. The available tiles are
 A keybinding for the window itself, in Hyprland's Lua configuration:
 
 ```lua
-hl.bind("SUPER + I", hl.dsp.exec_cmd("hyprkontrol"))
+hl.bind("SUPER + I", hl.dsp.exec_cmd("settico"))
 ```
 
 ## Files it writes
 
 No configuration is written until you change a setting. A file that already
-exists is copied to `<name>.before-hyprkontrol` before its first edit.
+exists is copied to `<name>.before-settico` before its first edit.
 
 | File | When |
 | --- | --- |
-| `~/.config/hyprkontrol/config.toml` | Preferences |
-| `~/.config/hyprkontrol/themes/*.toml` | Saving or importing a theme |
-| `~/.config/hyprkontrol/hyprland.json` | Any Hyprland setting |
-| `~/.config/hypr/config/hyprkontrol.lua` | Generated from the file above |
+| `~/.config/settico/config.toml` | Preferences |
+| `~/.config/settico/themes/*.toml` | Saving or importing a theme |
+| `~/.config/settico/hyprland.json` | Any Hyprland setting |
+| `~/.config/hypr/config/settico.lua` | Generated from the file above |
 | `~/.config/hypr/hyprland.lua` | One `require` line, once |
 | `~/.config/hypr/hypridle.conf` | Idle timers |
 | `~/.config/hypr/hyprpaper.conf` | Wallpaper |
 | `~/.config/swaync/config.json` | Notifications |
 | `~/.config/autostart/*.desktop` | Startup applications |
-| `~/.cache/hyprkontrol/thumbnails/` | Wallpaper previews |
-| `~/.cache/hyprkontrol/checked` | Checking for updates. Empty, only its date counts |
+| `~/.cache/settico/thumbnails/` | Wallpaper previews |
+| `~/.cache/settico/checked` | Checking for updates. Empty, only its date counts |
 
 These need authorisation:
 
 | File | When |
 | --- | --- |
-| `/etc/systemd/logind.conf.d/50-hyprkontrol.conf` | Lid and power button |
-| `/etc/sysctl.d/99-hyprkontrol.conf` | Kernel tweaks |
+| `/etc/systemd/logind.conf.d/50-settico.conf` | Lid and power button |
+| `/etc/sysctl.d/99-settico.conf` | Kernel tweaks |
 | `/etc/locale.gen` | Adding a language |
 
 Other settings are stored by the tool that owns them, such as NetworkManager,
@@ -85,5 +85,5 @@ GSettings or ufw.
 Remove this line from `~/.config/hypr/hyprland.lua` and reload:
 
 ```lua
-require("config.hyprkontrol")
+require("config.settico")
 ```

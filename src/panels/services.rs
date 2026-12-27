@@ -7,7 +7,7 @@ use crate::icon::Icon;
 use crate::sys::services::{self, Scope, Service};
 use crate::sys::Result;
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 /// Rows beyond this are reached by searching. A system has hundreds of units.
 const LIMIT: usize = 60;
@@ -74,29 +74,32 @@ impl State {
         }
     }
 
-    fn entry<'a>(&'a self, ui: Ui<'a>, service: &'a Service) -> Element<'a, Message> {
-        let (tone, state) = match (service.failed, service.active) {
+    fn state(service: &Service) -> (Tone, &'static str) {
+        match (service.failed, service.active) {
             (true, _) => (Tone::Critical, "Failed"),
             (false, true) => (Tone::Live, "Running"),
             (false, false) => (Tone::Mute, "Stopped"),
-        };
+        }
+    }
+
+    fn entry<'a>(ui: Ui<'a>, service: &'a Service) -> Element<'a, Message> {
+        let (tone, state) = Self::state(service);
         let hint = if service.description.is_empty() {
             state.to_owned()
         } else {
             format!("{state}. {}", service.description)
         };
+        ui.link(Icon::Services, tone, service.name(), hint, Message::Select(service.unit.clone()))
+    }
+
+    fn details<'a>(ui: Ui<'a>, service: &'a Service) -> Dialog<'a, Message> {
         let unit = || service.unit.clone();
-        let line =
-            ui.link(Icon::Services, tone, service.name(), hint, Message::Select(unit()));
-        if self.selected.as_deref() != Some(service.unit.as_str()) {
-            return line;
-        }
         let start = if service.active {
             ui.button("Stop", Kind::Danger, Some(Message::Active(unit(), false)))
         } else {
             ui.button("Start", Kind::Primary, Some(Message::Active(unit(), true)))
         };
-        let boot = match service.can_enable() {
+        let boot: Element<'a, Message> = match service.can_enable() {
             true => {
                 let on = service.state == "enabled";
                 let toggled = unit();
@@ -110,17 +113,21 @@ impl State {
             }
             false => ui.badge(service.state.as_str()),
         };
-        let controls = ui.actions(vec![
-            start,
-            ui.button(
+        let mut body = column![].spacing(14);
+        if !service.description.is_empty() {
+            body = body.push(ui.text(service.description.as_str()));
+        }
+        Dialog::new(service.name())
+            .hint(Self::state(service).1)
+            .body(body.push(boot))
+            .close("Close")
+            .action(ui.button("Show log", Kind::Secondary, Some(Message::Logs(unit()))))
+            .action(ui.button(
                 "Restart",
                 Kind::Secondary,
                 service.active.then(|| Message::Restart(unit())),
-            ),
-            ui.button("Show log", Kind::Secondary, Some(Message::Logs(unit()))),
-            boot,
-        ]);
-        column![line, ui.cell(controls)].into()
+            ))
+            .action(start)
     }
 }
 
@@ -162,7 +169,7 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Select(unit) => {
-                self.selected = (self.selected.as_ref() != Some(&unit)).then_some(unit);
+                self.selected = Some(unit);
                 Effect::none()
             }
             Message::Active(unit, on) => {
@@ -209,7 +216,7 @@ impl Panel for State {
                 let found: Vec<_> = services.iter().filter(|s| self.matches(s)).collect();
                 let count = found.len();
                 let mut rows: Vec<_> =
-                    found.into_iter().take(LIMIT).map(|s| self.entry(ui, s)).collect();
+                    found.into_iter().take(LIMIT).map(|s| Self::entry(ui, s)).collect();
                 if count > LIMIT {
                     let more = count - LIMIT;
                     rows.push(ui.cell(ui.small(format!("And {more} more. Search to find them."))));
@@ -229,6 +236,18 @@ impl Panel for State {
             Some(Ok(_)) => self.summary(),
         };
         ui.panel("Services", subtitle, Some(scope), body)
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        let selected = self.selected.as_ref()?;
+        let Some(Ok(services)) = self.list(self.scope) else { return None };
+        let service = services.iter().find(|service| service.unit == *selected)?;
+        Some(Self::details(ui, service))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.selected = None;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

@@ -1,11 +1,10 @@
 use std::time::Duration;
 
-use iced::widget::row;
-use iced::{Center, Task};
+use iced::Task;
 
 use super::{Effect, Panel, Watch};
 use crate::sys::region::{self, Clock};
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
 pub struct State {
@@ -13,6 +12,7 @@ pub struct State {
     zones: Vec<String>,
     query: String,
     manual: String,
+    setting: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +24,7 @@ pub enum Message {
     Ntp(bool),
     LocalRtc(bool),
     Manual(String),
+    Setting,
     SetTime,
 }
 
@@ -62,7 +63,13 @@ impl Panel for State {
                 self.manual = text;
                 Effect::none()
             }
+            Message::Setting => {
+                self.setting = true;
+                self.manual.clear();
+                Effect::none()
+            }
             Message::SetTime => {
+                self.setting = false;
                 let when = std::mem::take(&mut self.manual);
                 Effect::change(region::set_time(when.trim()))
             }
@@ -86,15 +93,8 @@ impl Panel for State {
             clock.can_ntp.then_some(Message::Ntp),
         )];
         if !clock.ntp {
-            let ready = self.manual.trim().len() >= 16;
-            let field = row![
-                ui.field("2026-01-31 14:30", &self.manual, Message::Manual)
-                    .on_submit_maybe(ready.then_some(Message::SetTime)),
-                ui.button("Set", Kind::Primary, ready.then_some(Message::SetTime)),
-            ]
-            .spacing(8)
-            .align_y(Center);
-            rows.push(ui.cell(field));
+            let set = ui.button("Change", Kind::Secondary, Some(Message::Setting));
+            rows.push(ui.row("Date and time", clock.now.as_str(), set));
         }
         rows.push(ui.toggle(
             "Hardware clock in local time",
@@ -120,6 +120,23 @@ impl Panel for State {
             None,
             vec![ui.columns(ui.group("", rows), zone)],
         )
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if !self.setting {
+            return None;
+        }
+        let ready = region::valid_time(self.manual.trim()).then_some(Message::SetTime);
+        let field = ui
+            .field("2026-01-31 14:30", &self.manual, Message::Manual)
+            .on_submit_maybe(ready.clone());
+        let dialog = Dialog::new("Set the date and time").hint("Year, month and day, then the time");
+        Some(dialog.body(field).action(ui.button("Set", Kind::Primary, ready)))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.setting = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

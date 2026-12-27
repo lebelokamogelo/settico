@@ -56,6 +56,24 @@ pub fn set_local_rtc(on: bool) -> Change {
 }
 
 /// `when` is `YYYY-MM-DD HH:MM`, which timedatectl validates.
+/// Whether `text` looks like `2026-01-31 14:30`, with or without seconds.
+pub fn valid_time(text: &str) -> bool {
+    let numbers = |text: &str, mark: char, limits: &[(usize, u32, u32)]| {
+        let parts: Vec<&str> = text.split(mark).collect();
+        parts.len() == limits.len()
+            && parts.iter().zip(limits).all(|(part, (digits, low, high))| {
+                part.len() == *digits
+                    && part.chars().all(|c| c.is_ascii_digit())
+                    && part.parse::<u32>().is_ok_and(|n| (*low..=*high).contains(&n))
+            })
+    };
+    let (hour, sixty) = ((2, 0, 23), (2, 0, 59));
+    text.split_once(' ').is_some_and(|(date, time)| {
+        numbers(date, '-', &[(4, 1970, 9999), (2, 1, 12), (2, 1, 31)])
+            && (numbers(time, ':', &[hour, sixty]) || numbers(time, ':', &[hour, sixty, sixty]))
+    })
+}
+
 pub fn set_time(when: &str) -> Change {
     Change::new(Cmd::new("timedatectl").args(["set-time", when]))
 }
@@ -291,6 +309,16 @@ pub fn set_hostname(before: &str, after: &str) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_are_checked_before_they_are_set() {
+        assert!(valid_time("2026-01-31 14:30") && valid_time("2026-01-31 14:30:05"));
+        for text in
+            ["", "2026-01-31", "2026-13-01 10:00", "2026-01-31 25:00", "tomorrow at noon ok"]
+        {
+            assert!(!valid_time(text), "{text}");
+        }
+    }
 
     #[test]
     fn lists_people_and_their_groups() {

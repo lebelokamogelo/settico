@@ -22,6 +22,8 @@ pub struct State {
     data: Option<Data>,
     text_scale: Option<f32>,
     cursor_size: Option<f32>,
+    /// A slider is held, and what is read meanwhile must not move it.
+    dragging: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,9 +96,14 @@ impl Panel for State {
     fn update(&mut self, message: Message) -> Effect<Message> {
         if let Message::Loaded(data) = message {
             self.data = Some(*data);
-            self.text_scale = None;
-            self.cursor_size = None;
+            if !self.dragging {
+                self.text_scale = None;
+                self.cursor_size = None;
+            }
             return Effect::none();
+        }
+        if matches!(message, Message::SaveCursorSize | Message::SaveTextScale) {
+            self.dragging = false;
         }
         let Some(data) = &self.data else { return Effect::none() };
         let look = &data.look;
@@ -112,6 +119,7 @@ impl Panel for State {
             )),
             Message::CursorSize(size) => {
                 self.cursor_size = Some(size);
+                self.dragging = true;
                 Effect::none()
             }
             Message::SaveCursorSize => match self.cursor_size {
@@ -135,13 +143,15 @@ impl Panel for State {
             }
             Message::TextScale(scale) => {
                 self.text_scale = Some(scale);
+                self.dragging = true;
                 Effect::none()
             }
             Message::SaveTextScale => match self.text_scale {
                 Some(scale) => Effect::change(desktop::set(
                     "text-scaling-factor",
                     &look.text_scale.to_string(),
-                    &scale.to_string(),
+                    // Sliders count in steps that do not add up exactly.
+                    &format!("{scale:.2}"),
                 )),
                 None => Effect::none(),
             },

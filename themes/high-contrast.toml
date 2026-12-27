@@ -1,5 +1,5 @@
 name = "High Contrast"
-author = "HyprKontrol"
+author = "Settico"
 base = "cachyos-dark"
 
 [colors]

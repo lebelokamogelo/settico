@@ -4,7 +4,7 @@ use super::{Effect, Panel};
 use crate::icon::Icon;
 use crate::sys::region::{self, Locale};
 use crate::theme::Tone;
-use crate::ui::{Element, Ui};
+use crate::ui::{Dialog, Element, Ui};
 
 #[derive(Default)]
 pub struct State {
@@ -53,7 +53,7 @@ impl Panel for State {
                 None => Effect::none(),
             },
             Message::Adding => {
-                self.adding = !self.adding;
+                self.adding = true;
                 self.query.clear();
                 Effect::none()
             }
@@ -90,28 +90,39 @@ impl Panel for State {
                 ),
             ],
         );
-        let mut more = vec![ui.link(
+        let more = vec![ui.link(
             Icon::Plus,
             Tone::Accent,
             "Add a language",
             "Generates it with locale-gen",
             Message::Adding,
         )];
-        if self.adding {
-            let query = self.query.to_lowercase();
-            let matches = self
-                .generatable
-                .iter()
-                .filter(move |name| query.is_empty() || name.to_lowercase().contains(&query))
-                .map(|name| (name.clone(), false, Message::Generate(name.clone())));
-            more.push(ui.finder(&self.query, Message::Query, matches));
-        }
         ui.panel(
             "Language",
             "Takes effect the next time you log in",
             None,
             vec![ui.columns(chosen, ui.group("", more))],
         )
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if !self.adding {
+            return None;
+        }
+        let query = self.query.to_lowercase();
+        let matches = self
+            .generatable
+            .iter()
+            .filter(move |name| query.is_empty() || name.to_lowercase().contains(&query))
+            .map(|name| (name.clone(), false, Message::Generate(name.clone())));
+        let list = ui.finder(&self.query, Message::Query, matches);
+        let dialog = Dialog::new("Add a language").hint("Generates it with locale-gen");
+        Some(dialog.body(list).flush())
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.adding = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

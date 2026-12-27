@@ -1270,22 +1270,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
-name = "hyprkontrol"
-version = "0.1.0"
-dependencies = [
- "iced",
- "iced_runtime",
- "iced_test",
- "image",
- "pty-process",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "zbus",
-]
-
-[[package]]
 name = "iced"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2949,6 +2933,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "settico"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "image",
+ "pty-process",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "zbus",
 ]
 
 [[package]]

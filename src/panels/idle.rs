@@ -4,7 +4,7 @@ use super::{Effect, Panel, power};
 use crate::icon::Icon;
 use crate::sys::idle::{self, Stage};
 use crate::sys::services::{self, Scope};
-use crate::sys::{Cmd, config_dir, packages};
+use crate::sys::{Cmd, Op, installed, packages};
 use crate::theme::Tone;
 use crate::ui::{Element, Kind, Ui};
 
@@ -25,6 +25,7 @@ pub enum Message {
     LockNow,
     EditLock,
     Install,
+    SetUp,
 }
 
 impl Panel for State {
@@ -53,9 +54,11 @@ impl Panel for State {
             },
             Message::LockNow => Effect::run(Cmd::new("loginctl").arg("lock-session")),
             Message::EditLock => {
-                let path = config_dir().join("hypr/hyprlock.conf").display().to_string();
-                Effect::run(Cmd::new("xdg-open").arg(path).detached())
+                let path = idle::lock_path().display().to_string();
+                let open = Cmd::new("xdg-open").arg(path).detached();
+                Effect::run(Op::Run(idle::ensure_lock().into_iter().chain([open]).collect()))
             }
+            Message::SetUp => Effect::change(idle::set_up()),
             Message::Install => Effect::session(packages::install(&["hypridle", "hyprlock"])),
         }
     }
@@ -67,11 +70,21 @@ impl Panel for State {
         }
         let lock = ui.button("Lock now", Kind::Secondary, Some(Message::LockNow));
         let Some(text) = &self.text else {
+            // Installing it does not configure it, and it does not run without.
+            let (hint, label, message) = if installed("hypridle") {
+                (
+                    "Starts with a lock after 10 minutes and a dark screen after 11.",
+                    "Set up",
+                    Message::SetUp,
+                )
+            } else {
+                ("It dims, locks and suspends when you step away.", "Install", Message::Install)
+            };
             let empty = ui.empty(
                 Icon::Lock,
                 "hypridle is not set up",
-                "It dims, locks and suspends when you step away.",
-                Some(ui.button("Install", Kind::Primary, Some(Message::Install))),
+                hint,
+                Some(ui.button(label, Kind::Primary, Some(message))),
             );
             return ui.panel(TITLE, "", Some(lock), vec![empty]);
         };

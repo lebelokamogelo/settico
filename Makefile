@@ -1,9 +1,9 @@
 PREFIX  ?= /usr/local
 DESTDIR ?=
 
-BIN   = $(DESTDIR)$(PREFIX)/bin/hyprkontrol
-ENTRY = $(DESTDIR)$(PREFIX)/share/applications/hyprkontrol.desktop
-ICON  = $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/hyprkontrol.svg
+BIN   = $(DESTDIR)$(PREFIX)/bin/settico
+ENTRY = $(DESTDIR)$(PREFIX)/share/applications/settico.desktop
+ICON  = $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/settico.svg
 
 .PHONY: build check install uninstall
 
@@ -17,9 +17,9 @@ check:
 
 # Does not build, so that `sudo make install` never runs cargo as root.
 install:
-	install -Dm755 target/release/hyprkontrol $(BIN)
-	install -Dm644 packaging/hyprkontrol.desktop $(ENTRY)
-	install -Dm644 packaging/hyprkontrol.svg $(ICON)
+	install -Dm755 target/release/settico $(BIN)
+	install -Dm644 packaging/settico.desktop $(ENTRY)
+	install -Dm644 packaging/settico.svg $(ICON)
 
 uninstall:
 	rm -f $(BIN) $(ENTRY) $(ICON)

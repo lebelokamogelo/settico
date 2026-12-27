@@ -298,7 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn retries_until_it_succeeds() {
-        let flag = std::env::temp_dir().join(format!("hyprkontrol-retry-{}", std::process::id()));
+        let flag = std::env::temp_dir().join(format!("settico-retry-{}", std::process::id()));
         let _ = std::fs::remove_file(&flag);
         // Fails once, leaving a file behind that makes the second attempt pass.
         let script = format!("test -e '{0}' || {{ touch '{0}'; exit 1; }}", flag.display());

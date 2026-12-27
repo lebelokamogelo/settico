@@ -6,7 +6,7 @@ use crate::icon::Icon;
 use crate::sys::hypr::{self, Bind, Edit, Shortcut, Store};
 use crate::sys::{Change, Op};
 use crate::theme::Tone;
-use crate::ui::{Element, Kind, Ui};
+use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
 pub struct State {
@@ -15,6 +15,7 @@ pub struct State {
     query: String,
     keys: String,
     command: String,
+    adding: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,7 @@ pub enum Message {
     Query(String),
     Keys(String),
     Command(String),
+    Adding,
     Add,
     Remove(Bind),
 }
@@ -84,6 +86,10 @@ impl State {
             .flatten()
             .find(|shortcut| sorted(&shortcut.keys) == wanted)
             .map(|shortcut| shortcut.action.as_str())
+            .or_else(|| {
+                let own = self.custom.iter().find(|bind| sorted(&bind.keys) == wanted);
+                own.map(|bind| bind.command.as_str())
+            })
     }
 }
 
@@ -118,9 +124,14 @@ impl Panel for State {
                 self.command = command;
                 Effect::none()
             }
+            Message::Adding => {
+                self.adding = true;
+                Effect::none()
+            }
             Message::Add => {
                 let Some(keys) = normalise(&self.keys) else { return Effect::none() };
                 let bind = Bind { keys, command: self.command.trim().to_owned() };
+                self.adding = false;
                 self.keys.clear();
                 self.command.clear();
                 Effect::change(
@@ -142,18 +153,6 @@ impl Panel for State {
         let search =
             ui.search("Search shortcuts", "", |field| field, &self.query, Message::Query);
 
-        let keys = normalise(&self.keys);
-        let ready = keys.is_some() && !self.command.trim().is_empty();
-        let keys_field = ui.field("Super + F9", &self.keys, Message::Keys);
-        let command_field = ui
-            .field("Command to run", &self.command, Message::Command)
-            .on_submit_maybe(ready.then_some(Message::Add));
-        let add = ui.button("Add", Kind::Primary, ready.then_some(Message::Add));
-        let form: Element<'a, Message> = if ui.content < 520.0 {
-            column![keys_field, command_field, add].spacing(8).into()
-        } else {
-            row![keys_field.width(150), command_field, add].spacing(8).align_y(Center).into()
-        };
         let mut mine: Vec<_> = self
             .custom
             .iter()
@@ -168,13 +167,7 @@ impl Panel for State {
                 ui.row(bind.command.as_str(), "", controls)
             })
             .collect();
-        mine.push(ui.cell(form));
-        if let Some(action) = keys.as_deref().and_then(|keys| self.conflict(keys)) {
-            mine.push(ui.cell(
-                ui.small(format!("Already used for: {action}"))
-                    .style(crate::theme::style::ink(Tone::Warning)),
-            ));
-        }
+        mine.push(ui.link(Icon::Plus, Tone::Accent, "Add a shortcut", "", Message::Adding));
 
         let query = self.query.to_lowercase();
         let rows: Vec<_> = shortcuts
@@ -205,6 +198,33 @@ impl Panel for State {
             Some(search),
             vec![ui.group("Yours", mine), listed],
         )
+    }
+
+    fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
+        if !self.adding {
+            return None;
+        }
+        let keys = normalise(&self.keys);
+        let ready = keys.is_some() && !self.command.trim().is_empty();
+        let mut form = column![
+            ui.field("Super + F9", &self.keys, Message::Keys),
+            ui.field("Command to run", &self.command, Message::Command)
+                .on_submit_maybe(ready.then_some(Message::Add)),
+        ]
+        .spacing(8);
+        if let Some(action) = keys.as_deref().and_then(|keys| self.conflict(keys)) {
+            form = form.push(
+                ui.small(format!("Already used for: {action}"))
+                    .style(crate::theme::style::ink(Tone::Warning)),
+            );
+        }
+        let add = ui.button("Add", Kind::Primary, ready.then_some(Message::Add));
+        Some(Dialog::new("Add a shortcut").body(form).action(add))
+    }
+
+    fn dismiss(&mut self) -> Effect<Message> {
+        self.adding = false;
+        Effect::none()
     }
 
     fn summary(&self) -> String {

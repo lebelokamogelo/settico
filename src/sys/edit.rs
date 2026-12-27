@@ -19,7 +19,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
         fs::create_dir_all(dir)?;
     }
     let mut temporary = target.clone().into_os_string();
-    temporary.push(".hyprkontrol.tmp");
+    temporary.push(".settico.tmp");
     let temporary = PathBuf::from(temporary);
 
     fs::write(&temporary, text)?;
@@ -33,7 +33,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// Keeps a copy of the file as it was before this program first touched it.
 pub fn backup_once(path: &Path) -> Result<()> {
     let mut backup = path.as_os_str().to_owned();
-    backup.push(".before-hyprkontrol");
+    backup.push(".before-settico");
     let backup = PathBuf::from(backup);
     if path.exists() && !backup.exists() {
         fs::copy(path, backup)?;
@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn writes_through_symlinks() {
-        let dir = std::env::temp_dir().join(format!("hyprkontrol-link-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("settico-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let (real, link) = (dir.join("real"), dir.join("link"));

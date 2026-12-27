@@ -36,7 +36,7 @@ pub struct Library {
 
 /// Directory holding user themes.
 pub fn dir() -> PathBuf {
-    config_dir().join("hyprkontrol/themes")
+    config_dir().join("settico/themes")
 }
 
 impl Library {
@@ -199,7 +199,7 @@ mod tests {
     use crate::theme::color::{Hex, READABLE};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hyprkontrol-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("settico-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

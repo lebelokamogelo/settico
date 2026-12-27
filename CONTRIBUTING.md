@@ -33,5 +33,5 @@ This runs the formatter, clippy with warnings as errors, and the tests.
 
 ## Themes
 
-A theme proposed for inclusion must pass `hyprkontrol --check-theme`, and needs
+A theme proposed for inclusion must pass `settico --check-theme`, and needs
 a licence that allows it to be shipped under MIT.

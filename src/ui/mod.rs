@@ -7,6 +7,8 @@
 
 pub mod chart;
 pub mod color;
+pub mod dialog;
+pub mod files;
 
 use iced::font::Weight;
 use iced::widget::text::{IntoFragment, Wrapping};
@@ -20,6 +22,8 @@ use crate::config::Config;
 use crate::icon::Icon;
 use crate::theme::style::{self, Tone};
 use crate::theme::{Library, Metrics, Theme};
+
+pub use dialog::Dialog;
 
 pub type Element<'a, M> = iced::Element<'a, M, Theme>;
 pub type Text<'a> = iced::widget::Text<'a, Theme>;
@@ -571,6 +575,26 @@ impl<'a> Ui<'a> {
             .font(self.theme.font(Weight::Normal))
             .padding([self.d(10.0), 12.0])
             .style(style::inset_field)
+    }
+
+    /// A password, with a button that shows what has been typed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn secret<M: Clone + 'a>(
+        self,
+        placeholder: &str,
+        value: &str,
+        shown: bool,
+        on_input: impl Fn(String) -> M + 'a,
+        on_submit: Option<M>,
+        on_show: M,
+    ) -> Element<'a, M> {
+        let field =
+            self.field(placeholder, value, on_input).secure(!shown).on_submit_maybe(on_submit);
+        let tone = if shown { Tone::Accent } else { Tone::Mute };
+        row![field, self.icon_button(Icon::Eye, tone, Some(on_show))]
+            .spacing(8)
+            .align_y(Center)
+            .into()
     }
 
     /// A search field with its icon. `hint` names a keyboard shortcut.

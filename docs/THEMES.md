@@ -15,7 +15,7 @@ on_accent = "#241000"
 ## Where themes live
 
 ```
-~/.config/hyprkontrol/themes/
+~/.config/settico/themes/
 ├── ember.toml
 └── harbour/
     ├── theme.toml
@@ -39,7 +39,7 @@ file, holding only what you changed.
 ## Checking a theme
 
 ```console
-$ hyprkontrol --check-theme ember.toml
+$ settico --check-theme ember.toml
 Ember loads.
   Text on cards             13.6  ok
   Dim text on cards          8.0  ok
@@ -145,5 +145,5 @@ canvas. Names are the kebab-case form of the entries in
 
 ## Sharing
 
-A theme without icons is a single file. Someone else installs it by pasting its
-path into **Import** on the Theme panel, or by copying it into the themes folder.
+A theme without icons is a single file. Someone else installs it by choosing it
+under **Import** on the Theme panel, or by copying it into the themes folder.
