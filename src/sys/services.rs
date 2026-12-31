@@ -272,6 +272,34 @@ pub fn zram() -> Option<Zram> {
     (size > 0).then_some(Zram { size, algorithm })
 }
 
+/// Missing, failed and transitional states must not look like an intentional stop.
+pub async fn idle_active() -> Option<bool> {
+    let state = query(
+        "systemctl",
+        ["--user", "show", "hypridle.service", "--property=LoadState,ActiveState"],
+    )
+    .await?;
+    idle_state(&state)
+}
+
+fn idle_state(text: &str) -> Option<bool> {
+    if !text.lines().any(|s| s == "LoadState=loaded") {
+        return None;
+    }
+    match text.lines().find_map(|s| s.strip_prefix("ActiveState="))? {
+        "active" => Some(true),
+        "inactive" => Some(false),
+        _ => None,
+    }
+}
+#[test]
+fn only_inactive_means_keep_awake() {
+    assert_eq!(idle_state("LoadState=loaded\nActiveState=inactive"), Some(false));
+    assert_eq!(idle_state("ActiveState=active\nLoadState=loaded"), Some(true));
+    assert_eq!(idle_state("LoadState=not-found\nActiveState=inactive"), None);
+    assert_eq!(idle_state("LoadState=loaded\nActiveState=failed"), None);
+}
+
 pub async fn is_active(scope: Scope, unit: &str) -> bool {
     match scope {
         Scope::System => query("systemctl", ["is-active", unit]).await.is_some(),

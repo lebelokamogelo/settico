@@ -53,7 +53,10 @@ impl Panel for State {
                 self.firewall = Some(firewall);
                 Effect::none()
             }
-            Message::Enable(on) => Effect::change(ufw::set_enabled(on)),
+            Message::Enable(on) if self.firewall.as_ref().and_then(|f| f.enabled).is_some() => {
+                Effect::change(ufw::set_enabled(on))
+            }
+            Message::Enable(_) => Effect::none(),
             Message::Incoming(after) => policy("incoming", |f| &f.incoming, after),
             Message::Outgoing(after) => policy("outgoing", |f| &f.outgoing, after),
             Message::Port(port) => {
@@ -105,19 +108,27 @@ impl Panel for State {
         if !firewall.installed {
             let empty = ui.empty(
                 Icon::Shield,
-                "No firewall is installed",
+                "UFW is not installed",
                 "CachyOS uses ufw.",
                 Some(ui.button("Install ufw", Kind::Primary, Some(Message::Install))),
             );
             return ui.panel("Firewall", "", None, vec![empty]);
         }
+        let Some(enabled) = firewall.enabled else {
+            return ui.panel(
+                "Firewall",
+                "Status unavailable",
+                None,
+                vec![ui.failure("Cannot read the UFW setting in /etc/ufw/ufw.conf.")],
+            );
+        };
         let policy = ui.group(
             "",
             vec![
                 ui.toggle(
                     "Firewall",
                     "Filters connections from the network",
-                    firewall.enabled,
+                    enabled,
                     Some(Message::Enable),
                 ),
                 ui.row(
@@ -188,7 +199,8 @@ impl Panel for State {
         match &self.firewall {
             None => String::new(),
             Some(firewall) if !firewall.installed => "Not installed".to_owned(),
-            Some(firewall) if firewall.enabled => "On".to_owned(),
+            Some(firewall) if firewall.enabled.is_none() => "Unavailable".to_owned(),
+            Some(firewall) if firewall.enabled == Some(true) => "On".to_owned(),
             Some(_) => "Off".to_owned(),
         }
     }

@@ -1,0 +1,30 @@
+name: Check Settico
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus desktop-file-utils libxkbcommon-dev libwayland-dev libfontconfig1-dev libvulkan1 mesa-vulkan-drivers
+          rustup component add clippy rustfmt
+          mkdir -m 700 "$RUNNER_TEMP/runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
+      # The emulated graphics driver here can crash under parallel tests.
+      - run: make check
+        env:
+          ICED_TEST_BACKEND: tiny-skia
+      - name: Test Wi-Fi failures on a private bus
+        run: cargo test --locked joining_waits_for_the_outcome_and_leaves_no_broken_profile -- --ignored
+      - run: make package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: settico-linux
+          path: target/settico-*-linux-*.tar.gz*
+          if-no-files-found: error

@@ -616,10 +616,12 @@ mod tests {
     async fn joining_waits_for_the_outcome_and_leaves_no_broken_profile() {
         use tokio::io::{AsyncBufReadExt, BufReader};
 
-        for (reason, expected) in [
-            (None, Ok(())),
-            (Some(7), Err("Home did not accept the password, or is too far away")),
-            (Some(17), Err("Home did not give this computer an address")),
+        for (hotspot, reason, expected) in [
+            (false, None, Ok(())),
+            (false, Some(7), Err("Home did not accept the password, or is too far away")),
+            (false, Some(17), Err("Home did not give this computer an address")),
+            (true, None, Ok(())),
+            (true, Some(7), Err("The hotspot could not be started")),
         ] {
             let mut daemon = tokio::process::Command::new("dbus-daemon")
                 .args(["--session", "--nofork", "--print-address"])
@@ -644,7 +646,7 @@ mod tests {
                 device: "wlan0".into(),
                 ssid: "Home".into(),
                 auth: Auth::Psk("hunter22".into()),
-                hotspot: false,
+                hotspot,
             };
             let started = std::time::Instant::now();
             let result = join.activate_on(&connect().build().await.unwrap()).await;

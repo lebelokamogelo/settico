@@ -38,6 +38,7 @@ pub struct Cmd {
     limit: Option<Duration>,
     /// An exit status besides 0 that is not a failure.
     accepted: Option<i32>,
+    only_if_empty: bool,
 }
 
 impl Cmd {
@@ -51,6 +52,7 @@ impl Cmd {
             attempts: 1,
             limit: Some(TIMEOUT),
             accepted: None,
+            only_if_empty: false,
         }
     }
 
@@ -92,6 +94,13 @@ impl Cmd {
     /// Takes `status` for a success, for tools that use it to say something.
     pub fn accept(mut self, status: i32) -> Self {
         self.accepted = Some(status);
+        self
+    }
+
+    /// pacman -Qu uses status 1 both for an empty list and for errors.
+    pub fn allow_empty(mut self, status: i32) -> Self {
+        self.accepted = Some(status);
+        self.only_if_empty = true;
         self
     }
 
@@ -202,7 +211,9 @@ impl Cmd {
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let accepted = self.accepted.is_some() && output.status.code() == self.accepted;
+        let accepted = self.accepted.is_some()
+            && output.status.code() == self.accepted
+            && (!self.only_if_empty || (output.stderr.is_empty() && output.stdout.is_empty()));
         if output.status.success() || accepted {
             return Ok(stdout);
         }
@@ -343,6 +354,19 @@ mod tests {
         assert_eq!(error.to_string(), "sleep did not respond in time");
         assert!(slow().patient().run().await.is_ok());
         assert_eq!(Cmd::new("ufw").root().limit, None);
+    }
+
+    #[tokio::test]
+    async fn empty_status_requires_silence() {
+        assert!(Cmd::new("false").allow_empty(1).output().await.is_ok());
+        assert!(
+            Cmd::new("sh")
+                .args(["-c", "echo unavailable >&2; exit 1"])
+                .allow_empty(1)
+                .output()
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

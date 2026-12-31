@@ -34,10 +34,11 @@ fn parse_updates(text: &str) -> Vec<Update> {
 }
 
 /// Updates known from the last check. Instant, but possibly stale.
-pub async fn cached_updates() -> Vec<Update> {
+pub async fn cached_updates() -> super::Result<Vec<Update>> {
     let database = latest_database().display().to_string();
-    let listing = query("pacman", ["-Qu", "--dbpath", &database]).await;
-    parse_updates(&listing.unwrap_or_default())
+    let listing =
+        Cmd::new("pacman").args(["-Qu", "--dbpath", &database]).allow_empty(1).output().await?;
+    Ok(parse_updates(&listing))
 }
 
 /// Updates on the mirrors right now. `checkupdates` syncs into a temporary

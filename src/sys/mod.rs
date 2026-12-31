@@ -15,6 +15,7 @@ pub mod idle;
 pub mod levels;
 pub mod monitor;
 pub mod network;
+pub mod night;
 pub mod op;
 pub mod packages;
 pub mod pacman;

@@ -14,12 +14,12 @@ const SERVICE: &str = "hypridle.service";
 pub struct State {
     loaded: bool,
     text: Option<String>,
-    running: bool,
+    running: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Loaded(Option<String>, bool),
+    Loaded(Option<String>, Option<bool>),
     Running(bool),
     Timeout(Stage, Option<u32>),
     LockNow,
@@ -32,9 +32,7 @@ impl Panel for State {
     type Message = Message;
 
     fn load(&self) -> Task<Message> {
-        Task::perform(services::is_active(Scope::User, SERVICE), |running| {
-            Message::Loaded(idle::load(), running)
-        })
+        Task::perform(services::idle_active(), |running| Message::Loaded(idle::load(), running))
     }
 
     fn update(&mut self, message: Message) -> Effect<Message> {
@@ -90,9 +88,13 @@ impl Panel for State {
             "",
             vec![ui.toggle(
                 "Act when you step away",
-                "Turn off to keep the computer awake",
-                self.running,
-                Some(Message::Running),
+                if self.running.is_some() {
+                    "Turn off to keep the computer awake"
+                } else {
+                    "hypridle.service is missing, failed or unavailable"
+                },
+                self.running.unwrap_or(false),
+                self.running.map(|_| Message::Running),
             )],
         );
         let stages = ui.group("While away", power::idle_rows(ui, text, Message::Timeout));
@@ -113,7 +115,8 @@ impl Panel for State {
         match &self.text {
             None if self.loaded => "Not set up".to_owned(),
             None => String::new(),
-            Some(_) if !self.running => "Keeping awake".to_owned(),
+            Some(_) if self.running.is_none() => "Status unavailable".to_owned(),
+            Some(_) if self.running == Some(false) => "Keeping awake".to_owned(),
             Some(text) => match idle::timeout(text, Stage::Lock) {
                 Some(seconds) => {
                     let delay = power::Delay(Some(seconds)).to_string();

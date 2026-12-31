@@ -6,7 +6,7 @@ use super::{Effect, Panel, SETTLE, Watch, follow, quietly};
 use crate::sys::hypr::{self, Edit, Rule};
 use crate::sys::levels::Source;
 use crate::sys::monitor::{self, Mode, Monitor};
-use crate::sys::{Op, Result, power};
+use crate::sys::{Op, Result, night::Schedule, power};
 use crate::ui::{Dialog, Element, Kind, Throttle, Ui, chart};
 
 /// How long a risky change stays before it is reverted. A mode the display
@@ -17,6 +17,11 @@ const CONFIRM_SECONDS: u8 = 15;
 pub struct State {
     monitors: Option<Result<Vec<Monitor>>>,
     selected: usize,
+    night_light: Option<bool>,
+    plan: Schedule,
+    editing_plan: bool,
+    scheduled: bool,
+    custom: Option<String>,
     brightness: Option<f32>,
     brightness_before: Option<f32>,
     throttle: Throttle<f32>,
@@ -35,6 +40,14 @@ pub struct State {
 pub enum Message {
     Loaded(Result<Vec<Monitor>>, Option<f32>),
     Select(usize),
+    NightState(Option<bool>),
+    NightLight(bool),
+    Temperature(u16),
+    Start(u8),
+    End(u8),
+    SavePlan,
+    RemovePlan,
+    InstallNightLight,
     Mode(Mode),
     Scale(Scale),
     Transform(&'static str),
@@ -216,14 +229,57 @@ impl Panel for State {
     type Message = Message;
 
     fn load(&self) -> Task<Message> {
-        Task::perform(
-            async { tokio::join!(monitor::load(), power::brightness()) },
-            |(monitors, brightness)| Message::Loaded(monitors, brightness),
-        )
+        Task::batch([
+            Task::perform(
+                async { tokio::join!(monitor::load(), power::brightness()) },
+                |(monitors, brightness)| Message::Loaded(monitors, brightness),
+            ),
+            Task::perform(super::home::night_light(), Message::NightState),
+        ])
     }
 
     fn update(&mut self, message: Message) -> Effect<Message> {
         match message {
+            Message::NightState(value) => {
+                self.night_light = value;
+                let plan = Schedule::load();
+                self.custom = plan.as_ref().err().map(ToString::to_string);
+                self.scheduled = matches!(plan, Ok(Some(_)));
+                if !self.editing_plan {
+                    self.plan = plan.ok().flatten().unwrap_or_default();
+                }
+                Effect::none()
+            }
+            Message::Temperature(k) => {
+                self.plan.kelvin = k;
+                self.editing_plan = true;
+                Effect::none()
+            }
+            Message::Start(h) => {
+                self.plan.start = h;
+                self.editing_plan = true;
+                Effect::none()
+            }
+            Message::End(h) => {
+                self.plan.end = h;
+                self.editing_plan = true;
+                Effect::none()
+            }
+            Message::SavePlan => {
+                self.editing_plan = false;
+                Effect::attempt(self.plan.save())
+            }
+            Message::RemovePlan => {
+                self.editing_plan = false;
+                Effect::attempt(Schedule::remove())
+            }
+            Message::NightLight(true) => Effect::run(crate::sys::night::start()),
+            Message::NightLight(false) => {
+                Effect::run(crate::sys::Cmd::new("pkill").args(["-x", "hyprsunset"]))
+            }
+            Message::InstallNightLight => {
+                Effect::session(crate::sys::packages::install(&["hyprsunset"]))
+            }
             Message::Loaded(monitors, brightness) => {
                 self.monitors = Some(monitors);
                 if self.brightness_before.is_none() {
@@ -336,6 +392,55 @@ impl Panel for State {
                 }
             }
         }
+        let night = match self.night_light {
+            Some(on) => ui.toggle(
+                "Night light",
+                "Run hyprsunset for this session",
+                on,
+                Some(Message::NightLight),
+            ),
+            None => ui.row(
+                "Night light",
+                "Requires hyprsunset",
+                ui.button("Install", Kind::Secondary, Some(Message::InstallNightLight)),
+            ),
+        };
+        let mut colour = vec![night];
+        if let Some(error) = &self.custom {
+            colour.push(ui.cell(ui.dim(error.as_str())));
+        } else {
+            let hours = || (0u8..24).collect::<Vec<_>>();
+            colour.push(ui.row(
+                "Temperature",
+                "Kelvin",
+                ui.pick(
+                    (2500u16..=6500).step_by(250).collect(),
+                    Some(self.plan.kelvin),
+                    Message::Temperature,
+                ),
+            ));
+            colour.push(ui.row(
+                "Start hour",
+                "Local time, 0–23",
+                ui.pick(hours(), Some(self.plan.start), Message::Start),
+            ));
+            colour.push(ui.row(
+                "End hour",
+                "Return to natural colours",
+                ui.pick(hours(), Some(self.plan.end), Message::End),
+            ));
+            let mut actions = vec![ui.button(
+                "Save schedule",
+                Kind::Secondary,
+                (self.plan.start != self.plan.end).then_some(Message::SavePlan),
+            )];
+            if self.scheduled {
+                actions.push(ui.button("Remove", Kind::Link, Some(Message::RemovePlan)));
+            }
+            colour.push(ui.cell(ui.dim("Profiles apply while hyprsunset runs. Restart it after saving or removing a schedule.")));
+            colour.push(ui.cell(ui.actions(actions)));
+        }
+        body.push(ui.group("Colour", colour));
         ui.panel("Displays", self.summary(), None, body)
     }
 

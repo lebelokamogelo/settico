@@ -10,6 +10,7 @@ pub mod chart;
 pub mod color;
 pub mod dialog;
 pub mod files;
+pub mod locate;
 
 use std::fmt::Debug;
 
@@ -214,6 +215,7 @@ impl<'a> Ui<'a> {
         let content =
             column![header].extend(body).spacing(self.metrics().gap).padding(self.padding());
         scrollable(content)
+            .id(locate::PANEL)
             .width(Fill)
             .height(Fill)
             .direction(scrollable::Direction::Vertical(
@@ -386,14 +388,28 @@ impl<'a> Ui<'a> {
         percent: f32,
         on_change: impl Fn(f32) -> M + 'a,
         on_release: M,
+        open: M,
     ) -> Element<'a, M> {
         self.frame(
             row![
-                self.icon(icon, Tone::Text),
+                button(self.icon(icon, Tone::Accent))
+                    .padding(5)
+                    .style(style::ghost)
+                    .on_press(open.clone()),
                 self.slider(0.0..=100.0, 1.0, percent, on_change, on_release),
-                self.reading(format!("{percent:.0}%")),
+                button(
+                    row![
+                        self.reading(format!("{percent:.0}%")),
+                        self.sized_icon(Icon::ChevronRight, Tone::Mute, 14.0)
+                    ]
+                    .align_y(Center)
+                    .spacing(3)
+                )
+                .padding(4)
+                .style(style::ghost)
+                .on_press(open),
             ]
-            .spacing(14),
+            .spacing(8),
         )
     }
 
@@ -606,18 +622,17 @@ impl<'a> Ui<'a> {
         kind: Kind,
         on_press: Option<M>,
     ) -> Element<'a, M> {
-        let wait = on_press.as_ref().and_then(|message| self.busy.wait(message));
+        let spins = on_press.as_ref().is_some_and(|message| self.busy.spins(message));
         let label = self.bold(label).wrapping(Wrapping::None);
-        let content: Element<'a, M> = match wait {
+        let content: Element<'a, M> = if spins {
             // The label stays for its width, so that nothing beside it moves.
-            Some(Wait::Long) => {
-                let hidden = |_: &Theme| text::Style { color: Some(Color::TRANSPARENT) };
-                let spinner = container(self.spinner(kind.tone(), 16.0)).center(Fill);
-                stack![label.style(hidden), spinner].into()
-            }
-            _ => label.into(),
+            let hidden = |_: &Theme| text::Style { color: Some(Color::TRANSPARENT) };
+            let spinner = container(self.spinner(kind.tone(), 16.0)).center(Fill);
+            stack![label.style(hidden), spinner].into()
+        } else {
+            label.into()
         };
-        self.press(content, kind, on_press.filter(|_| wait.is_none()))
+        self.press(content, kind, on_press.filter(|message| !spins && !self.is_busy(message)))
     }
 
     /// Takes the place of a button while what it does goes on, and says so.
@@ -652,15 +667,16 @@ impl<'a> Ui<'a> {
         tone: Tone,
         on_press: Option<M>,
     ) -> Element<'a, M> {
-        let wait = on_press.as_ref().and_then(|message| self.busy.wait(message));
-        let content = match wait {
-            Some(Wait::Long) => self.spinner(Tone::Accent, 18.0),
-            _ => self.sized_icon(icon, tone, 18.0),
+        let spins = on_press.as_ref().is_some_and(|message| self.busy.spins(message));
+        let content = if spins {
+            self.spinner(Tone::Accent, 18.0)
+        } else {
+            self.sized_icon(icon, tone, 18.0)
         };
         button(content)
             .padding(9)
             .style(style::secondary)
-            .on_press_maybe(on_press.filter(|_| wait.is_none()))
+            .on_press_maybe(on_press.filter(|message| !spins && !self.is_busy(message)))
             .into()
     }
 

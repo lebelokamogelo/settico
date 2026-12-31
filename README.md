@@ -78,6 +78,31 @@ previews changes as you make them and warns when text gets hard to read.
 </tr>
 </table>
 
+### Navigate from Home
+
+Select a quick control’s name to open its settings. Its icon still performs the
+quick action. Select a reading to open Displays, Sound, Scheduler, Power and
+battery, Storage or About. Home keeps the last four panels you visited during
+the session. Use Alt+Left and Alt+Right to retrace your steps. Ctrl+K opens search. Settico scrolls to the closest matching label
+when it can find one in the panel.
+
+The System shortcut sits at the bottom of the left rail. CachyOS keeps
+kernels, drivers and updates together above it. You can change the order
+in [Configuration](docs/CONFIGURATION.md).
+
+### Check what changed
+
+Home refreshes storage while you use it and shows the age of the last package
+check. A failed query, an unreadable firewall configuration or an unavailable
+idle service gets its own status.
+
+### Schedule night light
+
+In **Devices → Displays**, choose a temperature between 2500 and 6500 K and
+two different hours. Overnight schedules work across midnight. Restart
+`hyprsunset` after saving or removing a schedule. Settico leaves custom
+profiles alone.
+
 ### Built for tiling
 
 The layout follows the width of its tile. The sidebar folds into a strip at half
@@ -115,6 +140,11 @@ sudo make install
 This installs the program, a desktop entry and an icon below `/usr/local`. Use
 `PREFIX` to choose another place, and `make uninstall` to remove them.
 
+For a per-user installation or upgrade, run `make build` and then
+`make install PREFIX="$HOME/.local"`. Close and reopen Settico to use the
+new executable. [Release checks](docs/RELEASE.md) covers packages, verification
+and rollback.
+
 Open a panel directly by naming it, which is handy for keybindings:
 
 ```sh
@@ -132,6 +162,7 @@ program, and a panel whose tool is missing says so.
 | Sound | PipeWire or PulseAudio, `pactl` |
 | Power | `power-profiles-daemon`, `brightnessctl`, `hypridle` |
 | Windows, Animations, Shortcuts, Displays, input | Hyprland with a Lua configuration |
+| Night light | `hyprsunset` |
 | Wallpaper, Notifications | `hyprpaper`, `swaync` |
 | Scheduler, Drivers, Mirrors | `scx-tools`, `chwd`, `cachyos-rate-mirrors` |
 | Updates | `pacman-contrib` |
@@ -185,7 +216,9 @@ be taken back, such as installing packages or clearing a cache.
 
 **Your files stay yours.** Edits to existing files touch only the lines they
 must, keep comments, write through symlinks, and leave a copy of the original
-the first time. [Configuration](docs/CONFIGURATION.md#files-it-writes) lists
+the first time. If a reload command fails after a file write, Settico
+attempts to restore the previous file unless the contents changed again.
+[Configuration](docs/CONFIGURATION.md#files-it-writes) lists
 every file that can be written.
 
 **The program never runs as root.** Privileged changes go through polkit one at a time.
@@ -208,7 +241,7 @@ polling.
 
 ## Status
 
-Version 0.1. It has been developed and tested on a single laptop with CachyOS,
+Version 0.1.1. It has been developed and tested on a single laptop with CachyOS,
 Hyprland 0.57 and Intel graphics. Reading works on every panel there, and the
 Hyprland save path is covered by a test against a running compositor.
 
@@ -225,6 +258,7 @@ The interface is in English, and iced does not support screen readers yet.
 
 ## Documentation
 
+- [Release checks and hardware testing](docs/RELEASE.md)
 - [Writing a theme](docs/THEMES.md)
 - [Configuration](docs/CONFIGURATION.md): preferences, shortcuts and files
 - [Architecture](docs/ARCHITECTURE.md): how the code is organised, and how to add a panel

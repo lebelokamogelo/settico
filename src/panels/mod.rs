@@ -72,6 +72,7 @@ pub enum Watch {
 /// Something only the application can do on a panel's behalf.
 #[derive(Debug, Clone)]
 pub enum Request {
+    Find(Id, String),
     Open(Id),
     Configure(Box<Config>),
     /// Shows a theme without saving it.
@@ -415,7 +416,7 @@ panels! {
     Vpn, vpn, "vpn", "VPN", Connect, Vpn, "wireguard openvpn tunnel";
     Hotspot, hotspot, "hotspot", "Hotspot", Connect, Hotspot, "tether share internet access point";
     Power, power, "power", "Power and battery", Devices, Battery, "energy profile performance suspend lid charge health";
-    Displays, displays, "displays", "Displays", Devices, Monitor, "screen resolution refresh rate scale rotate brightness monitor";
+    Displays, displays, "displays", "Displays", Devices, Monitor, "screen resolution refresh rate scale rotate brightness monitor night light hyprsunset";
     Sound, sound, "sound", "Sound", Devices, Sound, "audio volume microphone speaker output input mute";
     Pointer, pointer, "pointer", "Mouse and touchpad", Devices, Mouse, "cursor speed scroll natural tap acceleration";
     Keyboard, keyboard, "keyboard", "Keyboard", Devices, Keyboard, "layout language repeat numlock caps variant";
@@ -441,7 +442,7 @@ panels! {
     Language, language, "language", "Language", System, Language, "locale region formats";
     Firewall, firewall, "firewall", "Firewall", System, Shield, "ufw ports rules security";
     Services, services, "services", "Services", System, Services, "systemd units daemon start stop enable logs";
-    About, about, "about", "About", System, Info, "hostname hardware version kernel system information";
+    About, about, "about", "About", System, Info, "hostname hardware version kernel system information ram memory";
 }
 
 impl Id {

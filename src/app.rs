@@ -8,7 +8,7 @@ use iced::advanced::widget::operation::{focusable, scope};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id as WidgetId, button, column, container, operation, responsive, row, scrollable, stack,
+    Id as WidgetId, button, column, container, operation, responsive, row, scrollable, space, stack,
 };
 use iced::{Center, Fill, Size, Subscription, Task, keyboard, stream, window};
 use iced_runtime::{Action, task};
@@ -30,6 +30,8 @@ pub struct App {
     desktop_dark: bool,
     panels: Panels,
     active: Id,
+    back: Vec<Id>,
+    forward: Vec<Id>,
     /// The panel last open in each section, so the rail returns to it.
     visited: Vec<(Section, Id)>,
     /// What happened last. More than one only while changes overlap.
@@ -81,10 +83,13 @@ pub enum Message {
     Panel(panels::Message),
     Open(Id),
     OpenSection(Section),
+    Locate(Id, String),
     Refresh(Id),
     Applied(u64, Id, sys::Result<()>),
     /// A change is taking long.
     Lingers(u64, Id),
+    /// The button behind a change has shown long enough that it was pressed.
+    Released(u64, Id),
     /// The panel shows the result of a change.
     Settled(u64, Id),
     Undo(Source),
@@ -112,6 +117,8 @@ impl App {
             desktop_dark: true,
             panels: Panels::default(),
             active,
+            back: Vec::new(),
+            forward: Vec::new(),
             visited: Vec::new(),
             receipts: Vec::new(),
             changes: 0,
@@ -202,6 +209,29 @@ impl App {
     }
 
     fn open(&mut self, id: Id) -> Task<Message> {
+        if self.active != id {
+            self.forward.clear();
+            if self.back.len() >= 64 {
+                self.back.remove(0);
+            }
+            self.back.push(self.active);
+        }
+        self.show_panel(id)
+    }
+
+    fn navigate(&mut self, forward: bool) -> Task<Message> {
+        let (from, to) = if forward {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        };
+        let Some(id) = from.pop() else { return Task::none() };
+        to.push(self.active);
+        self.show_panel(id)
+    }
+
+    fn show_panel(&mut self, id: Id) -> Task<Message> {
+        self.panels.home.remember(id);
         let section = id.section();
         let moved = section != self.active.section();
         self.active = id;
@@ -237,6 +267,8 @@ impl App {
     fn run(&mut self, panel: Id, key: Option<Key>, op: Op, undo: Option<Op>) -> Task<Message> {
         /// Long enough for most changes to be over.
         const LINGERS: Duration = Duration::from_millis(120);
+        /// Long enough to notice that a button did something.
+        const PRESSED: Duration = Duration::from_millis(450);
 
         self.changes += 1;
         let change = self.changes;
@@ -253,6 +285,10 @@ impl App {
             Task::future(async move {
                 tokio::time::sleep(LINGERS).await;
                 Message::Lingers(change, panel)
+            }),
+            Task::future(async move {
+                tokio::time::sleep(PRESSED).await;
+                Message::Released(change, panel)
             }),
         ])
     }
@@ -278,6 +314,9 @@ impl App {
         match effect.request {
             None => {}
             Some(Request::Open(id)) => tasks.push(self.open(id)),
+            Some(Request::Find(id, query)) => {
+                tasks.push(self.open(id).chain(Task::done(Message::Locate(id, query))))
+            }
             Some(Request::Configure(config)) => {
                 self.config = *config;
                 if let Err(error) = self.config.save() {
@@ -399,6 +438,10 @@ impl App {
                     settle
                 }
             }
+            Message::Locate(id, query) if self.active == id => {
+                task::effect(Action::widget(crate::ui::locate::Find::new(query)))
+            }
+            Message::Locate(..) => Task::none(),
             Message::Open(id) => self.open(id),
             Message::OpenSection(section) => {
                 let last = self.visited.iter().find(|(known, _)| *known == section);
@@ -435,6 +478,12 @@ impl App {
             Message::Lingers(change, panel) => {
                 if let Some(busy) = self.busy.get_mut(&panel) {
                     busy.linger(change);
+                }
+                Task::none()
+            }
+            Message::Released(change, panel) => {
+                if let Some(busy) = self.busy.get_mut(&panel) {
+                    busy.release(change);
                 }
                 Task::none()
             }
@@ -511,6 +560,12 @@ impl App {
             };
         }
         match key.as_ref() {
+            Key::Named(Named::ArrowLeft) if modifiers == keyboard::Modifiers::ALT => {
+                self.navigate(false)
+            }
+            Key::Named(Named::ArrowRight) if modifiers == keyboard::Modifiers::ALT => {
+                self.navigate(true)
+            }
             Key::Character("k" | "f") if modifiers.command() => {
                 let open = self.open(Id::Home);
                 Task::batch([open, operation::focus(home::SEARCH)])
@@ -669,7 +724,10 @@ impl App {
     fn rail<'a>(&'a self, ui: Ui<'a>) -> Element<'a, Message> {
         let narrow = ui.width == Width::Narrow;
         let labels = self.theme.spec().rail_labels;
-        let items = Section::ordered(&self.config).into_iter().map(|section| {
+        let sections = Section::ordered(&self.config);
+        // Honour a custom order that puts System anywhere else.
+        let dock_system = sections.last() == Some(&Section::System);
+        let mut items = sections.into_iter().map(|section| {
             let on = section == self.active.section();
             let tone = if on { Tone::Accent } else { Tone::Mute };
             let mut content = column![ui.icon(section.icon(), tone)].spacing(5).align_x(Center);
@@ -684,18 +742,26 @@ impl App {
             let item = button(container(content).center_x(Fill).center_y(Fill))
                 .padding(0)
                 .style(style::rail_item(on))
-                .on_press(Message::OpenSection(section));
+                .on_press(Message::OpenSection(section))
+                .width(Fill);
             if narrow {
-                item.width(Fill).height(54).into()
-            } else {
-                item.width(Fill).height(ui.d(58.0)).into()
+                return item.height(54).into();
             }
+            // A bar at the edge of the rail marks the open section. The space it
+            // takes is there for every item, so that nothing moves.
+            let mark = container(space()).width(3).height(22).style(style::rail_mark(on));
+            row![mark, item.height(ui.d(58.0)), space().width(3)].spacing(5).align_y(Center).into()
         });
         if narrow {
             container(row(items).spacing(2)).padding([6, 8]).style(style::rail).width(Fill).into()
         } else {
-            container(column(items).spacing(4))
-                .padding([14, 10])
+            let bottom = dock_system.then(|| items.next_back().unwrap());
+            let mut rail = column(items).spacing(4);
+            if let Some(system) = bottom {
+                rail = rail.push(space().height(Fill)).push(system);
+            }
+            container(rail)
+                .padding([14, 2])
                 .style(style::rail)
                 .width(ui.metrics().rail_width)
                 .height(Fill)
@@ -897,6 +963,8 @@ mod tests {
             desktop_dark: true,
             panels: Panels::default(),
             active: Id::Home,
+            back: Vec::new(),
+            forward: Vec::new(),
             visited: Vec::new(),
             receipts: Vec::new(),
             changes: 0,
@@ -926,6 +994,21 @@ mod tests {
             ..iced::Settings::default()
         };
         Simulator::with_size(settings, size, app.shell(size))
+    }
+
+    #[tokio::test]
+    async fn navigating_back_and_forward_preserves_the_branch() {
+        let mut app = app();
+        let _ = app.open(Id::Network);
+        let _ = app.open(Id::Displays);
+        let _ = app.navigate(false);
+        assert_eq!(app.active, Id::Network);
+        let _ = app.navigate(true);
+        assert_eq!(app.active, Id::Displays);
+        let _ = app.navigate(false);
+        let _ = app.open(Id::Power);
+        let _ = app.navigate(true);
+        assert_eq!(app.active, Id::Power);
     }
 
     #[test]
@@ -990,15 +1073,15 @@ mod tests {
         app.active = Id::Updates;
         let slow = Task::future(async {
             tokio::time::sleep(Duration::from_millis(900)).await;
-            panels::Message::Updates(panels::updates::Message::Loaded(Vec::new(), 0))
+            panels::Message::Updates(panels::updates::Message::Loaded(Ok(Vec::new()), 0))
         });
         let started = std::time::Instant::now();
         let rest = app.prime(slow);
         assert!(started.elapsed() < Duration::from_millis(700));
-        assert!(simulate(&app, SIZES[1].1).find("Everything is up to date").is_err());
+        assert!(simulate(&app, SIZES[1].1).find("No updates in the last check").is_err());
         // It is not lost, only late.
         runtime.block_on(drive(&mut app, rest));
-        assert!(simulate(&app, SIZES[1].1).find("Everything is up to date").is_ok());
+        assert!(simulate(&app, SIZES[1].1).find("No updates in the last check").is_ok());
     }
 
     #[test]
@@ -1066,6 +1149,8 @@ mod tests {
         assert!(press(&app).is_none(), "the panel still shows what was before");
         let _ = app.update(Message::Settled(1, id));
         assert!(app.busy().is_empty());
+        assert!(press(&app).is_none(), "the press itself shows for a moment");
+        let _ = app.update(Message::Released(1, id));
         assert!(press(&app).is_some(), "it can be tried again");
     }
 
@@ -1096,6 +1181,18 @@ mod tests {
     }
 
     #[test]
+    fn system_docks_only_when_last_on_the_vertical_rail() {
+        let mut app = app();
+        app.active = Id::Sound;
+        let position = |app: &App, size| simulate(app, size).find("System").unwrap().bounds().y;
+        for (_, size) in &SIZES[..2] {
+            assert!(position(&app, *size) > size.height - 80.0);
+        }
+        app.config.sections = vec!["system".to_owned()];
+        assert!(position(&app, SIZES[0].1) < 80.0);
+    }
+
+    #[test]
     fn checking_for_updates_says_so() {
         use panels::updates::Message as Updates;
 
@@ -1104,14 +1201,19 @@ mod tests {
         let send = |app: &mut App, message| {
             let _ = app.update(Message::Panel(panels::Message::Updates(message)));
         };
-        send(&mut app, Updates::Loaded(Vec::new(), 0));
+        send(&mut app, Updates::Loaded(Err(sys::Error::new("offline")), 0));
+        let mut ui = simulate(&app, SIZES[0].1);
+        assert!(ui.find("Could not verify available updates. offline").is_ok());
+        assert!(ui.find("No updates in the last check").is_err());
+        drop(ui);
+        send(&mut app, Updates::Loaded(Ok(Vec::new()), 0));
         send(&mut app, Updates::Check);
         for (_, size) in SIZES {
             assert!(simulate(&app, size).find("Checking for updates").is_ok());
-            assert!(simulate(&app, size).find("Everything is up to date").is_err());
+            assert!(simulate(&app, size).find("No updates in the last check").is_err());
         }
         send(&mut app, Updates::Checked(Ok(Vec::new())));
-        assert!(simulate(&app, SIZES[0].1).find("Everything is up to date").is_ok());
+        assert!(simulate(&app, SIZES[0].1).find("No updates in the last check").is_ok());
     }
 
     /// Recordings of pacman, cut where the program waited or was busy.
@@ -1646,7 +1748,7 @@ mod tests {
         service.push(P::Services(services::Message::Active(unit(), false)));
         service.push(P::Services(services::Message::Enabled(unit(), false)));
         let updates = vec![
-            P::Updates(updates::Message::Loaded(Vec::new(), 0)),
+            P::Updates(updates::Message::Loaded(Ok(Vec::new()), 0)),
             P::Updates(updates::Message::Check),
         ];
         for (shot, id, messages) in [

@@ -80,6 +80,21 @@ impl Tile {
         }
     }
 
+    fn panel(self) -> Id {
+        match self {
+            Self::Wifi => Id::Network,
+            Self::Bluetooth => Id::Bluetooth,
+            Self::Power => Id::Power,
+            Self::Firewall => Id::Firewall,
+            Self::Dnd => Id::Notifications,
+            Self::NightLight => Id::Displays,
+            Self::KeepAwake => Id::Idle,
+            Self::Scheduler => Id::Scheduler,
+            Self::Dark => Id::Appearance,
+            Self::Mute => Id::Sound,
+        }
+    }
+
     fn icon(self) -> Icon {
         match self {
             Tile::Wifi => Icon::Wifi,
@@ -102,10 +117,11 @@ pub struct Snapshot {
     network: Option<network::Network>,
     bluetooth: Option<bool>,
     profiles: power::Profiles,
-    firewall: bool,
+    firewall: Option<bool>,
+    ufw_installed: bool,
     dnd: Option<bool>,
     night_light: Option<bool>,
-    idle_active: bool,
+    idle_active: Option<bool>,
     scheduler: packages::Scheduler,
     look: desktop::Look,
     brightness: Option<f32>,
@@ -138,18 +154,15 @@ async fn snapshot() -> Snapshot {
         async {
             tokio::join!(packages::scheduler(), desktop::look(), power::brightness(), audio::load())
         },
-        async {
-            tokio::join!(
-                services::is_active(services::Scope::User, "hypridle.service"),
-                night_light(),
-            )
-        },
+        async { tokio::join!(services::idle_active(), night_light(),) },
     );
+    let ufw = sys::ufw::load();
     Snapshot {
         network: network.ok(),
         bluetooth: bluetooth.map(|text| text.contains("Powered: yes")),
         profiles,
-        firewall: sys::ufw::load().enabled,
+        firewall: ufw.installed.then_some(ufw.enabled).flatten(),
+        ufw_installed: ufw.installed,
         dnd,
         night_light,
         idle_active,
@@ -171,7 +184,7 @@ async fn facts() -> Facts {
 }
 
 /// `None` when hyprsunset is not installed.
-async fn night_light() -> Option<bool> {
+pub(super) async fn night_light() -> Option<bool> {
     if !sys::installed("hyprsunset") {
         return None;
     }
@@ -190,13 +203,14 @@ pub struct State {
     snapshot: Option<Snapshot>,
     facts: Option<Facts>,
     /// Known last, since pacman has to read every database for it.
-    updates: Option<usize>,
+    updates: Option<sys::Result<usize>>,
     sample: probe::Sample,
     load: f32,
     clock: VecDeque<f32>,
     battery: Option<power::Battery>,
     ticks: u32,
     query: String,
+    recent: Vec<Id>,
     dragging: Option<(Level, f32)>,
     throttle: Throttle<(Level, f32)>,
     /// Reads of the volume and of the brightness, one of each at a time.
@@ -212,7 +226,8 @@ pub struct State {
 pub enum Message {
     Loaded(Box<Snapshot>),
     Facts(Box<Facts>),
-    Updates(usize),
+    Updates(sys::Result<usize>),
+    Storage(Option<storage::Volume>),
     Sampled(Box<(probe::Sample, Option<power::Battery>)>),
     Search(String),
     Open(Id),
@@ -238,6 +253,14 @@ fn read(source: Source) -> Task<Message> {
 }
 
 impl State {
+    pub fn remember(&mut self, id: Id) {
+        if id != Id::Home {
+            self.recent.retain(|item| *item != id);
+            self.recent.insert(0, id);
+            self.recent.truncate(4);
+        }
+    }
+
     /// Whether the sliders here are at rest, so that what is read can be shown.
     fn settled(&self) -> bool {
         self.dragging.is_none() && self.released.is_none_or(|at| at.elapsed() > SETTLE)
@@ -298,23 +321,21 @@ impl State {
                     None => Effect::request(Request::Open(Id::Power)),
                 }
             }
-            Tile::Firewall => Effect::change(sys::ufw::set_enabled(!s.firewall)),
+            Tile::Firewall => s
+                .firewall
+                .map_or_else(Effect::none, |on| Effect::change(sys::ufw::set_enabled(!on))),
             Tile::Dnd => match s.dnd {
                 Some(on) => Effect::change(desktop::set_do_not_disturb(!on)),
                 None => Effect::request(Request::Open(Id::Notifications)),
             },
             Tile::NightLight => match s.night_light {
                 Some(true) => Effect::run(sys::Cmd::new("pkill").args(["-x", "hyprsunset"])),
-                Some(false) => Effect::run(
-                    sys::Cmd::new("hyprsunset").args(["--temperature", "4500"]).detached(),
-                ),
+                Some(false) => Effect::run(sys::night::start()),
                 None => Effect::session(packages::install(&["hyprsunset"])),
             },
-            Tile::KeepAwake => Effect::change(services::set_active(
-                services::Scope::User,
-                "hypridle.service",
-                !s.idle_active,
-            )),
+            Tile::KeepAwake => s.idle_active.map_or_else(Effect::none, |on| {
+                Effect::change(services::set_active(services::Scope::User, "hypridle.service", !on))
+            }),
             Tile::Scheduler => Effect::request(Request::Open(Id::Scheduler)),
             Tile::Dark => Effect::change(desktop::set_dark(&s.look, !s.look.dark)),
             Tile::Mute => match s.audio.as_ref().and_then(audio::Audio::output) {
@@ -347,10 +368,15 @@ impl State {
                 "power-saver" => (true, "Power saver".to_owned()),
                 _ => (true, "Balanced".to_owned()),
             },
-            Tile::Firewall => on_off(s.firewall),
+            Tile::Firewall => s.firewall.map_or_else(
+                || missing(if s.ufw_installed { "Unavailable" } else { "Not installed" }),
+                on_off,
+            ),
             Tile::Dnd => s.dnd.map_or(missing("Unavailable"), on_off),
             Tile::NightLight => s.night_light.map_or(missing("Not installed"), on_off),
-            Tile::KeepAwake => on_off(!s.idle_active),
+            Tile::KeepAwake => {
+                s.idle_active.map_or_else(|| missing("Unavailable"), |on| on_off(!on))
+            }
             Tile::Scheduler => match &s.scheduler.running {
                 Some((name, _)) => (true, name.clone()),
                 None => missing("Kernel default"),
@@ -371,18 +397,38 @@ impl State {
             Some(Wait::Long) => ui.spinner(tone, 18.0),
             _ => ui.icon(tile.icon(), tone),
         };
-        let disc = container(mark).center(42).style(style::disc(on, 42.0));
+        let compact = ui.content < 460.0;
+        let diameter = if compact { 32.0 } else { 42.0 };
+        let disc = container(mark).center(diameter).style(style::disc(on, diameter));
+        let available = self.snapshot.as_ref().is_some_and(|s| match tile {
+            Tile::Firewall => s.firewall.is_some(),
+            Tile::KeepAwake => s.idle_active.is_some(),
+            Tile::Wifi => s.network.as_ref().is_some_and(|n| n.wifi_present),
+            _ => true,
+        });
         let labels = column![
-            ui.bold(tile.label()).wrapping(iced::widget::text::Wrapping::None),
-            ui.small(state).wrapping(iced::widget::text::Wrapping::None),
+            ui.bold(tile.label()).size(ui.metrics().text_size - if compact { 2.0 } else { 0.0 }),
+            ui.small(state),
         ]
         .spacing(1);
-        button(row![disc, labels].spacing(12).align_y(Center))
-            .padding([ui.d(14.0), 14.0])
-            .width(Fill)
+        let quick = button(disc)
+            .padding([ui.d(12.0), if compact { 5.0 } else { 10.0 }])
+            .style(style::row)
+            .on_press_maybe((available && wait.is_none()).then_some(message));
+        let open = button(
+            row![labels.width(Fill), ui.sized_icon(Icon::ChevronRight, Tone::Mute, 16.0)]
+                .spacing(4)
+                .align_y(Center),
+        )
+        .padding([ui.d(14.0), 8.0])
+        .width(Fill)
+        .clip(true)
+        .style(style::row)
+        .on_press(Message::Open(tile.panel()));
+        container(row![quick, open].align_y(Center))
+            .style(style::card)
             .clip(true)
-            .style(style::tile)
-            .on_press_maybe(wait.is_none().then_some(message))
+            .width(Fill)
             .into()
     }
 
@@ -396,7 +442,17 @@ impl State {
         .filter_map(|(level, icon)| {
             let percent = self.level(level)?;
             let drag = move |percent| Message::Drag(level, percent);
-            Some(ui.icon_slide(icon, percent.min(100.0), drag, Message::Release(level)))
+            let id = match level {
+                Level::Brightness => Id::Displays,
+                Level::Speaker | Level::Microphone => Id::Sound,
+            };
+            Some(ui.icon_slide(
+                icon,
+                percent.min(100.0),
+                drag,
+                Message::Release(level),
+                Message::Open(id),
+            ))
         })
         .collect();
         ui.group("Levels", rows)
@@ -416,7 +472,11 @@ impl State {
         let footer =
             row![ui.heading(format!("{:.2} GHz", self.sample.ghz)).width(Fill), ui.small(detail),]
                 .align_y(Center);
-        ui.card(column![header, spark.view(ui.d(112.0)), footer].spacing(12))
+        open_card(
+            ui,
+            Id::Scheduler,
+            column![header, spark.view(ui.d(112.0)), footer].spacing(12).into(),
+        )
     }
 
     fn notes<'a>(&self, ui: Ui<'a>, snapshot: &Snapshot, facts: &Facts) -> Element<'a, Message> {
@@ -445,22 +505,23 @@ impl State {
                 Message::Open(Id::Storage),
             ));
         }
-        if !snapshot.firewall {
+        if snapshot.firewall == Some(false) {
             rows.push(ui.alert(
                 Icon::ShieldOff,
-                "The firewall is off",
-                "Incoming connections are not filtered",
+                "UFW is off",
+                "Review firewall settings",
                 Message::Open(Id::Firewall),
             ));
         }
         let checked =
             facts.last_check.map_or_else(|| "an unknown time ago".to_owned(), packages::ago);
         // The row is there from the start, so that nothing moves once it is known.
-        let (tone, label) = match self.updates {
+        let (tone, label) = match &self.updates {
             None => (Tone::Mute, "Packages".to_owned()),
-            Some(0) => (Tone::Mute, "Packages are up to date".to_owned()),
-            Some(1) => (Tone::Accent, "1 update to install".to_owned()),
-            Some(count) => (Tone::Accent, format!("{count} updates to install")),
+            Some(Err(_)) => (Tone::Warning, "Could not read package updates".to_owned()),
+            Some(Ok(0)) => (Tone::Mute, "No updates at last check".to_owned()),
+            Some(Ok(1)) => (Tone::Accent, "1 update to install".to_owned()),
+            Some(Ok(count)) => (Tone::Accent, format!("{count} updates to install")),
         };
         let hint = format!("Last checked {checked}");
         rows.push(ui.link(Icon::Package, tone, label, hint, Message::Open(Id::Updates)));
@@ -607,7 +668,15 @@ impl Panel for State {
                 // Takes far longer than everything else here, which is not to
                 // wait for it.
                 let updates = packages::cached_updates();
-                Effect::task(Task::perform(updates, |list| Message::Updates(list.len())))
+                Effect::task(Task::perform(updates, |list| {
+                    Message::Updates(list.map(|items| items.len()))
+                }))
+            }
+            Message::Storage(root) => {
+                if let Some(facts) = &mut self.facts {
+                    facts.root = root;
+                }
+                Effect::none()
             }
             Message::Updates(count) => {
                 self.updates = Some(count);
@@ -626,9 +695,18 @@ impl Panel for State {
                 self.battery = battery;
                 self.ticks += 1;
                 if self.ticks.is_multiple_of(REFRESH) && self.dragging.is_none() {
-                    return Effect::task(Task::perform(snapshot(), |s| {
-                        Message::Loaded(Box::new(s))
-                    }));
+                    let refresh = Task::perform(snapshot(), |s| Message::Loaded(Box::new(s)));
+                    if self.ticks.is_multiple_of(60) {
+                        return Effect::task(Task::batch([
+                            refresh,
+                            Task::perform(storage::disks(), |disks| {
+                                Message::Storage(
+                                    disks.ok().and_then(|d| storage::root(&d).cloned()),
+                                )
+                            }),
+                        ]));
+                    }
+                    return Effect::task(refresh);
                 }
                 Effect::none()
             }
@@ -641,8 +719,12 @@ impl Panel for State {
                 None => Effect::none(),
             },
             Message::Open(id) => {
-                self.query.clear();
-                Effect::request(Request::Open(id))
+                let query = std::mem::take(&mut self.query);
+                Effect::request(if query.trim().is_empty() {
+                    Request::Open(id)
+                } else {
+                    Request::Find(id, query)
+                })
             }
             Message::Press(tile) => self.press(tile),
             Message::Drag(level, percent) => {
@@ -718,32 +800,50 @@ impl Panel for State {
             .map(|tile| self.tile(ui, tile))
             .collect();
 
-        let memory = ui.card(ui.meter(
-            "Memory",
-            format!(
-                "{} of {}",
-                sys::bytes(self.sample.memory_used),
-                sys::bytes(self.sample.memory_total)
+        let memory = open_card(
+            ui,
+            Id::About,
+            ui.meter(
+                "Memory",
+                format!(
+                    "{} of {}",
+                    sys::bytes(self.sample.memory_used),
+                    sys::bytes(self.sample.memory_total)
+                ),
+                self.sample.memory_used as f32 / self.sample.memory_total.max(1) as f32,
             ),
-            self.sample.memory_used as f32 / self.sample.memory_total.max(1) as f32,
-        ));
+        );
         let mut main = vec![
-            ui.grid(172.0, main_width, 12.0, tiles),
+            ui.grid(if ui.content < 460.0 { 160.0 } else { 220.0 }, main_width, 12.0, tiles),
             ui.columns(self.levels(ui), self.processor(ui, facts)),
         ];
         main.push(match &facts.root {
             Some(root) => {
                 let shown = format!("{} of {}", sys::bytes(root.used), sys::bytes(root.size));
-                ui.columns(memory, ui.card(ui.meter("Storage", shown, root.fraction())))
+                ui.columns(
+                    memory,
+                    open_card(ui, Id::Storage, ui.meter("Storage", shown, root.fraction())),
+                )
             }
             None => memory,
         });
 
         let mut side = Vec::new();
         if let Some(battery) = &self.battery {
-            side.push(battery_card(ui, battery));
+            side.push(open_card(ui, Id::Power, battery_content(ui, battery)));
         }
         side.push(self.notes(ui, snapshot, facts));
+        let recent = self
+            .recent
+            .iter()
+            .filter(|id| !ui.config.hidden.iter().any(|s| s == id.key()))
+            .map(|id| {
+                ui.link(id.icon(), Tone::Mute, id.title(), id.section().title(), Message::Open(*id))
+            })
+            .collect::<Vec<_>>();
+        if !recent.is_empty() {
+            side.push(ui.group("Recently opened", recent));
+        }
 
         let body: Element<'a, Message> = if side_by_side {
             row![container(ui.stack(main)).width(Fill), container(ui.stack(side)).width(404),]
@@ -793,9 +893,22 @@ fn sample() -> Task<Message> {
     Task::future(async { Message::Sampled(Box::new((probe::sample(), power::battery()))) })
 }
 
-/// The battery card, shared with the power panel.
-pub fn battery_card<'a, M: 'a>(ui: Ui<'a>, battery: &power::Battery) -> Element<'a, M> {
-    let time = battery.hours().map(|_| battery.summary()).unwrap_or_else(|| battery.summary());
+fn open_card<'a>(ui: Ui<'a>, id: Id, body: Element<'a, Message>) -> Element<'a, Message> {
+    let link = row![
+        ui.small(id.title()).width(Fill),
+        ui.sized_icon(Icon::ChevronRight, Tone::Accent, 16.0)
+    ]
+    .align_y(Center);
+    button(column![body, link].spacing(12))
+        .width(Fill)
+        .padding(18)
+        .style(style::tile)
+        .on_press(Message::Open(id))
+        .into()
+}
+
+fn battery_content<'a, M: 'a>(ui: Ui<'a>, battery: &power::Battery) -> Element<'a, M> {
+    let time = battery.summary();
     let (headline, detail) = match time.split_once(", ") {
         Some((headline, detail)) => {
             let mut detail = detail.to_owned();
@@ -811,7 +924,7 @@ pub fn battery_card<'a, M: 'a>(ui: Ui<'a>, battery: &power::Battery) -> Element<
         column![ui.bold(headline), ui.small(detail)].align_x(iced::Right),
     ]
     .align_y(iced::Bottom);
-    ui.card(column![header, gauge(ui, battery)].spacing(14))
+    column![header, gauge(ui, battery)].spacing(14).into()
 }
 
 /// The gauge with its scale.
@@ -846,6 +959,27 @@ pub fn gauge<'a, M: 'a>(ui: Ui<'a>, battery: &power::Battery) -> Element<'a, M> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_open_settings_without_changing_them() {
+        let expected = [
+            Id::Network,
+            Id::Bluetooth,
+            Id::Power,
+            Id::Firewall,
+            Id::Notifications,
+            Id::Displays,
+            Id::Idle,
+            Id::Scheduler,
+            Id::Appearance,
+            Id::Sound,
+        ];
+        for (tile, id) in Tile::ALL.into_iter().zip(expected) {
+            let effect = state().update(Message::Open(tile.panel()));
+            assert!(effect.change.is_none());
+            assert!(matches!(effect.request,Some(Request::Open(opened)) if opened==id));
+        }
+    }
 
     fn speaker(volume: f32) -> audio::Audio {
         let device = audio::Device {

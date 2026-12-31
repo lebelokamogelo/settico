@@ -47,15 +47,32 @@ pub enum Wait {
 #[derive(Debug, Default)]
 pub struct Busy {
     changes: Vec<(u64, Option<Key>, Wait)>,
+    /// Buttons pressed a moment ago, even if their change is already over.
+    pressed: Vec<(u64, Key)>,
 }
 
 impl Busy {
     pub const fn new() -> Self {
-        Self { changes: Vec::new() }
+        Self { changes: Vec::new(), pressed: Vec::new() }
     }
 
     pub fn start(&mut self, change: u64, key: Option<Key>) {
+        self.pressed.extend(key.clone().map(|key| (change, key)));
         self.changes.push((change, key, Wait::Short));
+    }
+
+    pub fn release(&mut self, change: u64) {
+        self.pressed.retain(|(known, _)| *known != change);
+    }
+
+    /// Whether the button that sends `message` shows a spinner. Unlike a switch,
+    /// a button has no other way to say that it has been pressed.
+    pub fn spins(&self, message: &impl Debug) -> bool {
+        let Some(key) = (!self.pressed.is_empty()).then(|| Key::of(message)).flatten() else {
+            return self.wait(message) == Some(Wait::Long);
+        };
+        self.pressed.iter().any(|(_, known)| *known == key)
+            || self.wait(message) == Some(Wait::Long)
     }
 
     /// Marks a change that is still going on as one that takes long.
@@ -96,6 +113,16 @@ impl Busy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pressed_button_spins_even_if_its_change_is_over() {
+        let mut busy = Busy::new();
+        busy.start(1, Key::of(&"apply"));
+        busy.finish(1);
+        assert!(busy.is_empty() && busy.spins(&"apply") && !busy.spins(&"other"));
+        busy.release(1);
+        assert!(!busy.spins(&"apply"));
+    }
 
     #[test]
     fn only_the_control_that_started_a_change_waits() {

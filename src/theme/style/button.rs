@@ -68,7 +68,7 @@ pub fn rail_item(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let (c, r) = (theme.colors(), theme.metrics().control_radius);
         match on {
-            true => solid(Some(c.raised), c.accent, r),
+            true => solid(None, c.accent, r),
             false => solid(None, if hot(status) { c.text } else { c.text_mute }, r),
         }
     }

@@ -20,6 +20,13 @@ pub fn rail(theme: &Theme) -> container::Style {
     surface(theme.colors().rail, 0.0)
 }
 
+/// The line beside the open section in the rail.
+pub fn rail_mark(on: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        if on { surface(theme.colors().accent, 1.5) } else { container::Style::default() }
+    }
+}
+
 pub fn sidebar(theme: &Theme) -> container::Style {
     surface(theme.colors().sidebar, 0.0)
 }

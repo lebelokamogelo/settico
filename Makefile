@@ -23,3 +23,7 @@ install:
 
 uninstall:
 	rm -f $(BIN) $(ENTRY) $(ICON)
+
+.PHONY: package
+package: build
+	sh packaging/package.sh

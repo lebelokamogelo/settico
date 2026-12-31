@@ -13,13 +13,14 @@ use crate::ui::{Element, Kind, Ui};
 pub struct State {
     updates: Option<Vec<Update>>,
     checked: Option<SystemTime>,
+    error: Option<String>,
     checking: bool,
     foreign: usize,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Loaded(Vec<Update>, usize),
+    Loaded(Result<Vec<Update>>, usize),
     Check,
     Checked(Result<Vec<Update>>),
     Upgrade,
@@ -40,7 +41,8 @@ impl Panel for State {
         match message {
             Message::Loaded(updates, foreign) => {
                 self.checked = packages::last_check();
-                self.updates = Some(updates);
+                self.error = updates.as_ref().err().map(ToString::to_string);
+                self.updates = Some(updates.unwrap_or_default());
                 self.foreign = foreign;
                 Effect::none()
             }
@@ -52,11 +54,15 @@ impl Panel for State {
                 self.checking = false;
                 match result {
                     Ok(updates) => {
+                        self.error = None;
                         self.updates = Some(updates);
                         self.checked = Some(SystemTime::now());
                         Effect::none()
                     }
-                    Err(error) => Effect::request(Request::Report(error)),
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                        Effect::request(Request::Report(error))
+                    }
                 }
             }
             Message::Upgrade => Effect::session(Some(packages::upgrade())),
@@ -77,7 +83,8 @@ impl Panel for State {
         let upgrade = ui.button(
             "Update everything",
             Kind::Primary,
-            (!updates.is_empty() && !self.checking).then_some(Message::Upgrade),
+            (self.error.is_none() && !updates.is_empty() && !self.checking)
+                .then_some(Message::Upgrade),
         );
         let actions = ui.actions(vec![check, upgrade]);
         let checked = self.checked.map_or_else(|| "never".to_owned(), packages::ago);
@@ -88,10 +95,12 @@ impl Panel for State {
         };
         let body = if updates.is_empty() && self.checking {
             ui.searching("Checking for updates", "This takes a few seconds.")
+        } else if let Some(message) = &self.error {
+            ui.failure(format!("Could not verify available updates. {message}"))
         } else if updates.is_empty() {
             ui.empty(
                 Icon::Check,
-                "Everything is up to date",
+                "No updates in the last check",
                 "CachyOS is a rolling release, so check every few days.",
                 None,
             )
@@ -130,9 +139,12 @@ impl Panel for State {
     }
 
     fn summary(&self) -> String {
+        if self.error.is_some() {
+            return "Check failed".into();
+        }
         match self.updates.as_deref() {
             None => String::new(),
-            Some([]) => "Up to date".to_owned(),
+            Some([]) => "None at last check".to_owned(),
             Some([_]) => "1 update".to_owned(),
             Some(updates) => format!("{} updates", updates.len()),
         }

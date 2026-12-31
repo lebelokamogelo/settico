@@ -43,10 +43,25 @@ impl Rule {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Firewall {
     pub installed: bool,
-    pub enabled: bool,
+    pub enabled: Option<bool>,
     pub incoming: String,
     pub outgoing: String,
     pub rules: Vec<Rule>,
+}
+
+fn enabled(config: &str) -> Option<bool> {
+    match lookup(config, "ENABLED")? {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn unknown_is_not_disabled() {
+    assert_eq!(enabled("ENABLED=yes"), Some(true));
+    assert_eq!(enabled("ENABLED=no"), Some(false));
+    assert_eq!(enabled("ENABLED=unknown"), None);
 }
 
 pub fn load() -> Firewall {
@@ -58,8 +73,7 @@ pub fn load() -> Firewall {
     };
     Firewall {
         installed: installed("ufw"),
-        enabled: read("/etc/ufw/ufw.conf")
-            .is_some_and(|text| lookup(&text, "ENABLED") == Some("yes")),
+        enabled: read("/etc/ufw/ufw.conf").as_deref().and_then(enabled),
         incoming: policy("DEFAULT_INPUT_POLICY").to_owned(),
         outgoing: policy("DEFAULT_OUTPUT_POLICY").to_owned(),
         rules: read(RULES).map(|text| parse_rules(&text)).unwrap_or_default(),

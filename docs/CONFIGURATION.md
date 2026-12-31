@@ -18,7 +18,8 @@ dark_theme = "cachyos-dark"
 # Panel shown at launch.
 start = "home"
 
-# Order of the sections. Any that are left out come last.
+# Sections omitted here come last. Keeping System last docks it at the
+# bottom of the vertical rail. Move it earlier to keep it with the others.
 sections = ["home", "connect", "devices", "desktop", "cachyos", "system"]
 
 # Panels that are not listed. Search still finds them.
@@ -39,6 +40,7 @@ Panel names are printed by `settico --list`. The available tiles are
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Alt</kbd> + <kbd>Left</kbd> or <kbd>Right</kbd> | Go back or forward |
 | <kbd>Ctrl</kbd> + <kbd>K</kbd> | Search |
 | <kbd>Alt</kbd> + <kbd>1</kbd> to <kbd>6</kbd> | Open a section |
 | <kbd>Tab</kbd>, <kbd>Shift</kbd> + <kbd>Tab</kbd> | Move between fields |
@@ -62,6 +64,7 @@ exists is copied to `<name>.before-settico` before its first edit.
 | `~/.config/settico/hyprland.json` | Any Hyprland setting |
 | `~/.config/hypr/config/settico.lua` | Generated from the file above |
 | `~/.config/hypr/hyprland.lua` | One `require` line, once |
+| `~/.config/hypr/hyprsunset.conf` | Night light schedules created in Displays. Custom profiles are left alone. |
 | `~/.config/hypr/hypridle.conf` | Idle timers |
 | `~/.config/hypr/hyprpaper.conf` | Wallpaper |
 | `~/.config/swaync/config.json` | Notifications |

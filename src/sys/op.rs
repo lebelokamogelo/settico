@@ -35,9 +35,31 @@ impl Op {
             Op::Run(commands) => run(&commands).await,
             Op::Hypr(edits) => hypr::apply(edits).await,
             Op::Write { path, text, then } => {
+                let before = match std::fs::read_to_string(&path) {
+                    Ok(contents) => Some(contents),
+                    Err(e) if e.kind() == ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                };
                 edit::backup_once(&path)?;
                 edit::write_atomic(&path, &text)?;
-                run(&then).await
+                if let Err(error) = run(&then).await {
+                    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+                        return Err(super::Error::new(format!(
+                            "{error}. File changed externally, so it was left alone."
+                        )));
+                    }
+                    let restored = match before {
+                        Some(previous) => edit::write_atomic(&path, &previous),
+                        None => std::fs::remove_file(&path).map_err(Into::into),
+                    };
+                    return Err(super::Error::new(match restored {
+                        Ok(()) => format!("{error}. Restored the previous file state."),
+                        Err(why) => {
+                            format!("{error}. Could not restore the previous file state. {why}")
+                        }
+                    }));
+                }
+                Ok(())
             }
             Op::Remove { path, then } => {
                 match std::fs::remove_file(&path) {
@@ -125,6 +147,19 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reload_failure_restores_the_previous_file() {
+        let dir = std::env::temp_dir().join(format!("settico-recovery-{}", std::process::id()));
+        let path = dir.join("example.conf");
+        let change = || Change::write(path.clone(), "new".into(), vec![Cmd::new("false")]);
+        assert!(change().apply.apply().await.is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, "before").unwrap();
+        assert!(change().apply.apply().await.is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "before");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn undo_removes_a_new_file_and_restores_an_old_one() {
