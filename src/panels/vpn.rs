@@ -24,8 +24,6 @@ pub struct State {
     revealed: bool,
     /// Chooses a file to import.
     picker: Option<Picker>,
-    /// An import is under way. A second click would add the profile twice.
-    importing: bool,
     /// Identifier and name of the profile about to be removed.
     removing: Option<(String, String)>,
 }
@@ -48,7 +46,8 @@ pub enum Message {
 
 /// Both formats are often named `.conf`. Anything else can be typed in full.
 fn is_profile(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("conf") || e.eq_ignore_ascii_case("ovpn"))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("conf") || e.eq_ignore_ascii_case("ovpn"))
 }
 
 async fn load() -> (Result<Network>, HashMap<String, Login>) {
@@ -99,10 +98,7 @@ impl State {
             return Effect::none();
         };
         match Import::new(path.to_owned()) {
-            Ok(import) => {
-                self.importing = true;
-                Effect::run(Op::ImportVpn(import))
-            }
+            Ok(import) => Effect::run(Op::ImportVpn(import)),
             Err(error) => Effect::request(Request::Report(error)),
         }
     }
@@ -159,7 +155,6 @@ impl Panel for State {
                 self.logins = logins;
                 // The dialog stays until there is a new profile, so that another
                 // file can be chosen when an import fails.
-                self.importing = false;
                 if self.connections().count() > before {
                     self.picker = None;
                 }
@@ -242,9 +237,8 @@ impl Panel for State {
             let known = self.connections().find(|connection| connection.uuid == *uuid);
             return Some(self.login(ui, known.map_or("VPN", |c| c.name.as_str())));
         }
-        let label = if self.importing { "Importing" } else { "Import" };
-        let import = (!self.importing).then_some(Message::Import);
-        Some(self.picker.as_ref()?.dialog(ui, "Add a connection", label, Message::Pick, import))
+        let import = Some(Message::Import);
+        Some(self.picker.as_ref()?.dialog(ui, "Add a connection", "Import", Message::Pick, import))
     }
 
     fn dismiss(&mut self) -> Effect<Message> {
@@ -299,10 +293,9 @@ mod tests {
         let _ = state.update(Message::Pick(PickMessage::Select(file.clone())));
         let first = state.update(Message::Import);
         std::fs::remove_file(&file).unwrap();
-        assert!(first.change.is_some() && state.importing);
+        assert!(first.change.is_some());
         // It failed: nothing new, and the choice is still there.
         let _ = state.update(Message::Loaded(network(0), HashMap::new()));
-        assert!(!state.importing);
         assert_eq!(state.picker.as_ref().unwrap().selected(), Some(file.as_path()));
         let _ = state.update(Message::Loaded(network(1), HashMap::new()));
         assert!(state.picker.is_none());

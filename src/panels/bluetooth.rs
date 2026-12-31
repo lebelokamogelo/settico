@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use iced::Task;
 
-use super::{Effect, Panel, Watch, quietly};
+use super::{Effect, Panel, Watch, watched};
 use crate::icon::Icon;
 use crate::sys::bluetooth::{self, Block, Bluetooth, Device};
 use crate::sys::services::{self, Scope};
@@ -26,7 +26,7 @@ pub enum Message {
     Power(bool),
     Discoverable(bool),
     Scan,
-    Scanned,
+    Scanned(Result<()>),
     Connect(String),
     Disconnect(String),
     Pair(String),
@@ -98,11 +98,11 @@ impl Panel for State {
             ),
             Message::Scan => {
                 self.scanning = true;
-                Effect::task(quietly(bluetooth::scan(SCAN_SECONDS), Message::Scanned))
+                Effect::task(watched(bluetooth::scan(SCAN_SECONDS), Message::Scanned))
             }
-            Message::Scanned => {
+            Message::Scanned(result) => {
                 self.scanning = false;
-                Effect::task(self.load())
+                Effect::outcome(result).and(self.load())
             }
             Message::Connect(address) => Effect::change(
                 Change::new(bluetooth::connect(&address)).undo(bluetooth::disconnect(&address)),
@@ -139,8 +139,7 @@ impl Panel for State {
             Some(Ok(bluetooth)) => bluetooth,
         };
         let Some(on) = bluetooth.powered else {
-            let start =
-                ui.button("Start Bluetooth", Kind::Primary, Some(Message::StartService));
+            let start = ui.button("Start Bluetooth", Kind::Primary, Some(Message::StartService));
             let empty = ui.empty(
                 Icon::Bluetooth,
                 "Bluetooth is not available",
@@ -150,11 +149,11 @@ impl Panel for State {
             return ui.panel("Bluetooth", "", None, vec![empty]);
         };
 
-        let scan = ui.button(
-            if self.scanning { "Searching" } else { "Search for devices" },
-            Kind::Secondary,
-            (on && !self.scanning).then_some(Message::Scan),
-        );
+        let scan = if self.scanning {
+            ui.working("Searching", Kind::Secondary)
+        } else {
+            ui.button("Search for devices", Kind::Secondary, on.then_some(Message::Scan))
+        };
         let mut body = vec![ui.group(
             "",
             vec![
@@ -162,8 +161,12 @@ impl Panel for State {
                     "Bluetooth",
                     match bluetooth.block {
                         Block::None => "",
-                        Block::Software => "Blocked by airplane mode or a hotkey. Turning it on lifts the block",
-                        Block::Hardware => "Turned off by a switch on this computer or in its firmware",
+                        Block::Software => {
+                            "Blocked by airplane mode or a hotkey. Turning it on lifts the block"
+                        }
+                        Block::Hardware => {
+                            "Turned off by a switch on this computer or in its firmware"
+                        }
                     },
                     on,
                     (bluetooth.block != Block::Hardware).then_some(Message::Power),
@@ -180,12 +183,16 @@ impl Panel for State {
             let (known, found): (Vec<_>, Vec<_>) =
                 bluetooth.devices.iter().partition(|device| device.paired);
             if known.is_empty() && found.is_empty() {
-                body.push(ui.empty(
-                    Icon::Bluetooth,
-                    "No devices yet",
-                    "Put a device in pairing mode, then search for it.",
-                    None,
-                ));
+                body.push(if self.scanning {
+                    ui.searching("Searching for devices", "Put the device in pairing mode.")
+                } else {
+                    ui.empty(
+                        Icon::Bluetooth,
+                        "No devices yet",
+                        "Put a device in pairing mode, then search for it.",
+                        None,
+                    )
+                });
             }
             if !known.is_empty() {
                 let rows = known.into_iter().map(|device| paired(ui, device)).collect();

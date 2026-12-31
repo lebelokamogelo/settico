@@ -5,6 +5,7 @@
 //! while it moves, and turning the result into a single change with Undo.
 
 use std::collections::HashMap;
+use std::fmt::Debug;
 
 use iced::Task;
 
@@ -112,7 +113,7 @@ impl Options {
     }
 
     /// A switch bound to an option.
-    pub fn toggle<'a, M: Clone + 'a>(
+    pub fn toggle<'a, M: Clone + Debug + 'a>(
         &self,
         ui: Ui<'a>,
         key: &'static str,

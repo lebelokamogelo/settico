@@ -186,7 +186,7 @@ impl Job {
             }
             Message::RestartNow => {
                 self.restart = Restart::Needed;
-                return Next::Run(Cmd::new("systemctl").arg("reboot"));
+                return Next::Run(Cmd::new("systemctl").arg("reboot").patient());
             }
         }
         Next::Nothing
@@ -327,7 +327,7 @@ impl Job {
                         Tone::Accent,
                         "Type your password in the system prompt",
                         "Your desktop asks for it once. Settico never sees it.",
-                        space(),
+                        ui.spinner(Tone::Accent, 16.0),
                     )],
                 ),
                 (None, Stage::Preparing) => self.preparing(ui),
@@ -364,7 +364,7 @@ impl Job {
             "" => self.session.doing.as_str(),
             detail => detail,
         };
-        ui.group("", vec![ui.icon_row(Icon::Refresh, Tone::Accent, detail, "", space().width(0))])
+        ui.group("", vec![ui.cell(ui.waiting(detail))])
     }
 
     /// pacman's question whether to go ahead, with what it would mean.

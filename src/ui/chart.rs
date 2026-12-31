@@ -1,8 +1,10 @@
 //! Drawings: readings, the battery gauge and previews.
 
+use std::time::{Duration, Instant};
+
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{container, row, space};
-use iced::{Color, Fill, Length, Point, Rectangle, Renderer, Size, border, mouse};
+use iced::{Color, Fill, Length, Point, Radians, Rectangle, Renderer, Size, border, mouse, window};
 
 use super::Element;
 use crate::theme::Theme;
@@ -30,6 +32,72 @@ fn filled<'a, M: 'a>(fraction: f32, tone: Tone, height: f32) -> Element<'a, M> {
     let content: Element<'a, M> =
         if filled == 0 { space().into() } else { row![fill, rest].into() };
     container(content).height(height).width(Fill).clip(true).style(style::meter(None)).into()
+}
+
+/// Turns for as long as it is on screen, and says that something is going on.
+///
+/// It asks for the next frame itself, so there is no timer to stop.
+pub struct Spinner {
+    pub tone: Tone,
+}
+
+/// When it was first drawn, and how long ago that is.
+#[derive(Default)]
+pub struct Turning {
+    since: Option<Instant>,
+    elapsed: Duration,
+}
+
+impl Spinner {
+    pub fn view<'a, M: 'a>(self, size: f32) -> Element<'a, M> {
+        Canvas::new(self).width(size).height(size).into()
+    }
+}
+
+impl<M> canvas::Program<M, Theme> for Spinner {
+    type State = Turning;
+
+    fn update(
+        &self,
+        state: &mut Turning,
+        event: &canvas::Event,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<M>> {
+        const FRAME: Duration = Duration::from_millis(33);
+        let canvas::Event::Window(window::Event::RedrawRequested(now)) = event else {
+            return None;
+        };
+        state.elapsed = now.saturating_duration_since(*state.since.get_or_insert(*now));
+        Some(canvas::Action::request_redraw_at(*now + FRAME))
+    }
+
+    fn draw(
+        &self,
+        state: &Turning,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        /// Seconds for a full turn.
+        const TURN: f32 = 0.9;
+        let color = self.tone.color(theme);
+        let mut frame = Frame::new(renderer, bounds.size());
+        let width = (bounds.width / 8.0).max(1.5);
+        let radius = (bounds.width.min(bounds.height) - width) / 2.0;
+        let stroke = Stroke::default().with_width(width).with_line_cap(canvas::LineCap::Round);
+        frame.stroke(&Path::circle(frame.center(), radius), stroke.with_color(fade(color, 0.2)));
+        let start = Radians(state.elapsed.as_secs_f32() / TURN % 1.0 * std::f32::consts::TAU);
+        let arc = canvas::path::Arc {
+            center: frame.center(),
+            radius,
+            start_angle: start,
+            end_angle: start + Radians(std::f32::consts::FRAC_PI_2),
+        };
+        frame.stroke(&Path::new(|path| path.arc(arc)), stroke.with_color(color));
+        vec![frame.into_geometry()]
+    }
 }
 
 /// Recent values as an area, newest on the right.

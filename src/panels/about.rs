@@ -110,17 +110,16 @@ impl Panel for State {
         let name = self.hostname.trim();
         let renamed = name != machine.hostname && valid_hostname(name);
         let rename = row![
-            ui.field("Name", &self.hostname, Message::Hostname)
-                .on_submit_maybe(renamed.then_some(Message::Rename)),
+            ui.field("Name", &self.hostname, Message::Hostname).on_submit_maybe(
+                (renamed && !ui.is_busy(&Message::Rename)).then_some(Message::Rename)
+            ),
             ui.button("Rename", Kind::Secondary, renamed.then_some(Message::Rename)),
         ]
         .spacing(8)
         .align_y(Center);
         let identity = ui.group("Name on the network", vec![ui.cell(rename)]);
-        let facts = Self::facts(machine)
-            .into_iter()
-            .map(|(label, value)| ui.value(label, value))
-            .collect();
+        let facts =
+            Self::facts(machine).into_iter().map(|(label, value)| ui.value(label, value)).collect();
         let links = LINKS
             .into_iter()
             .map(|(label, url)| {
@@ -128,10 +127,8 @@ impl Panel for State {
                 ui.link(Icon::Globe, Tone::Mute, label, host, Message::Open(url))
             })
             .collect();
-        let program = ui.group(
-            "This program",
-            vec![ui.value("Settico", env!("CARGO_PKG_VERSION"))],
-        );
+        let program =
+            ui.group("This program", vec![ui.value("Settico", env!("CARGO_PKG_VERSION"))]);
         ui.panel(
             "About",
             machine.model.as_str(),

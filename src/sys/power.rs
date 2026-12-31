@@ -159,14 +159,14 @@ async fn read_profiles() -> zbus::Result<Profiles> {
 const PROFILE_ORDER: [&str; 3] = ["power-saver", "balanced", "performance"];
 
 pub fn set_profile(before: &str, after: &str) -> Change {
-    let set = |name: &str| Cmd::new("powerprofilesctl").args(["set", name]);
+    let set = |name: &str| Cmd::new("powerprofilesctl").args(["set", name]).patient();
     Change::new(set(after)).undo(set(before))
 }
 
 pub fn set_battery_aware(on: bool) -> Change {
     let set = |on: bool| {
         let flag = if on { "--enable" } else { "--disable" };
-        Cmd::new("powerprofilesctl").args(["configure-battery-aware", flag])
+        Cmd::new("powerprofilesctl").args(["configure-battery-aware", flag]).patient()
     };
     Change::new(set(on)).undo(set(!on))
 }

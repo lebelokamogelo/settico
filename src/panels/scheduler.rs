@@ -62,8 +62,7 @@ impl State {
     }
 
     fn threads<'a>(&self, ui: Ui<'a>) -> Element<'a, Message> {
-        let celsius =
-            self.sample.celsius.map_or(String::new(), |c| format!("{c:.0} °C package"));
+        let celsius = self.sample.celsius.map_or(String::new(), |c| format!("{c:.0} °C package"));
         let header = row![ui.caption("Load per thread").width(Fill), ui.small(celsius)];
         let threads = chart::Threads {
             loads: self.loads.clone(),

@@ -186,7 +186,9 @@ pub fn connect(uuid: &str, before: &Login, username: &str, password: &str) -> Ve
         ]));
     }
     let up = ["connection", "up", "uuid", uuid, "passwd-file", "/dev/stdin"];
-    commands.push(Cmd::new("nmcli").args(up).stdin(format!("vpn.secrets.password:{password}\n")));
+    commands.push(
+        Cmd::new("nmcli").args(up).stdin(format!("vpn.secrets.password:{password}\n")).patient(),
+    );
     commands
 }
 

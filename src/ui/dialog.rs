@@ -3,6 +3,8 @@
 //! Panels describe what a dialog says. The application draws the frame, dims
 //! what is behind it and closes it, so all of them behave the same.
 
+use std::fmt::Debug;
+
 use iced::widget::{button, center, column, container, mouse_area, opaque, row, scrollable, space};
 use iced::{Center, Fill, Size};
 
@@ -30,7 +32,7 @@ pub struct Dialog<'a, M> {
     wide: bool,
 }
 
-impl<'a, M: Clone + 'a> Dialog<'a, M> {
+impl<'a, M: Clone + Debug + 'a> Dialog<'a, M> {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -116,7 +118,7 @@ pub fn content_width(window: f32) -> f32 {
 
 /// Draws the dialog and dims everything behind it. `failure` is the reason the
 /// last attempt did not work.
-pub fn view<'a, M: Clone + 'a>(
+pub fn view<'a, M: Clone + Debug + 'a>(
     ui: Ui<'a>,
     window: Size,
     dialog: Dialog<'a, M>,

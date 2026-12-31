@@ -5,16 +5,19 @@
 //! Panels compose its methods and contain no styling of their own, which keeps
 //! thirty panels looking like one program and makes themes apply everywhere.
 
+pub mod busy;
 pub mod chart;
 pub mod color;
 pub mod dialog;
 pub mod files;
 
+use std::fmt::Debug;
+
 use iced::font::Weight;
 use iced::widget::text::{IntoFragment, Wrapping};
 use iced::widget::{
-    Space, button, column, container, mouse_area, pick_list, row, scrollable, slider, space, svg,
-    text, text_input, toggler,
+    Space, button, column, container, mouse_area, pick_list, row, scrollable, slider, space, stack,
+    svg, text, text_input, toggler,
 };
 use iced::{Alignment, Center, Color, Fill, Length, Padding, Shrink};
 
@@ -23,7 +26,11 @@ use crate::icon::Icon;
 use crate::theme::style::{self, Tone};
 use crate::theme::{Library, Metrics, Theme};
 
+pub use busy::Busy;
 pub use dialog::Dialog;
+
+use busy::Wait;
+use chart::Spinner;
 
 pub type Element<'a, M> = iced::Element<'a, M, Theme>;
 pub type Text<'a> = iced::widget::Text<'a, Theme>;
@@ -57,11 +64,25 @@ pub enum Kind {
     Link,
 }
 
+impl Kind {
+    /// The colour of a spinner on such a button.
+    fn tone(self) -> Tone {
+        match self {
+            // Such a button is faded while it is busy, down to the colour of the page.
+            Kind::Primary => Tone::Text,
+            Kind::Secondary | Kind::Link => Tone::Accent,
+            Kind::Danger => Tone::Critical,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Ui<'a> {
     pub theme: &'a Theme,
     pub config: &'a Config,
     pub library: &'a Library,
+    /// The changes of this panel that are still under way.
+    pub busy: &'a Busy,
     pub width: Width,
     /// Room for content, inside the padding.
     pub content: f32,
@@ -140,6 +161,32 @@ impl<'a> Ui<'a> {
         svg(self.theme.icon(icon)).width(size).height(size).style(style::icon(tone)).into()
     }
 
+    /// Whether the control that sends `message` waits for what it has started.
+    pub fn is_busy(self, message: &impl Debug) -> bool {
+        self.busy.wait(message).is_some()
+    }
+
+    /// The option that has been chosen but is not in effect yet.
+    fn chosen<T, M: Debug>(
+        self,
+        options: impl IntoIterator<Item = T>,
+        message: impl Fn(&T) -> M,
+    ) -> Option<T> {
+        if self.busy.is_empty() {
+            return None;
+        }
+        options.into_iter().find(|option| self.is_busy(&message(option)))
+    }
+
+    pub fn spinner<M: 'a>(self, tone: Tone, size: f32) -> Element<'a, M> {
+        Spinner { tone }.view(size)
+    }
+
+    /// Says what is going on, for as long as it does.
+    pub fn waiting<M: 'a>(self, text: impl IntoFragment<'a>) -> Element<'a, M> {
+        row![self.spinner(Tone::Accent, 16.0), self.dim(text)].spacing(12).align_y(Center).into()
+    }
+
     /// The frame of a panel: heading, optional action, then the body.
     pub fn panel<M: 'a>(
         self,
@@ -150,7 +197,11 @@ impl<'a> Ui<'a> {
     ) -> Element<'a, M> {
         let grow = if self.width == Width::Narrow { 10.0 } else { 14.0 };
         let subtitle = subtitle.into_fragment();
-        let mut heading = column![self.styled(title, grow, Weight::Bold)].spacing(4).width(Fill);
+        // Covers changes without a control to show them on, such as those whose
+        // dialog has closed.
+        let mark = self.busy.lingers().then(|| self.spinner(Tone::Accent, 18.0));
+        let title = row![self.styled(title, grow, Weight::Bold)].push(mark);
+        let mut heading = column![title.spacing(14).align_y(Center)].spacing(4).width(Fill);
         if !subtitle.is_empty() {
             heading = heading.push(self.dim(subtitle));
         }
@@ -280,7 +331,7 @@ impl<'a> Ui<'a> {
     }
 
     /// A switch. `None` draws it disabled, for hardware that lacks the feature.
-    pub fn toggle<M: Clone + 'a>(
+    pub fn toggle<M: Clone + Debug + 'a>(
         self,
         label: impl IntoFragment<'a>,
         hint: impl IntoFragment<'a>,
@@ -290,12 +341,20 @@ impl<'a> Ui<'a> {
         self.row(label, hint, self.switch(value, on_toggle))
     }
 
-    pub fn switch<M: Clone + 'a>(
+    pub fn switch<M: Clone + Debug + 'a>(
         self,
         value: bool,
         on_toggle: Option<impl Fn(bool) -> M + 'a>,
     ) -> Element<'a, M> {
-        toggler(value).size(24).on_toggle_maybe(on_toggle).into()
+        let target =
+            on_toggle.as_ref().and_then(|toggle| self.chosen([true, false], |on| toggle(*on)));
+        let Some(target) = target else {
+            return toggler(value).size(24).on_toggle_maybe(on_toggle).into();
+        };
+        // Shown where it is going. It returns by itself if it does not get there.
+        let wait = on_toggle.and_then(|toggle| self.busy.wait(&toggle(target)));
+        let spinner = (wait == Some(Wait::Long)).then(|| self.spinner(Tone::Accent, 16.0));
+        row![].push(spinner).push(toggler(target).size(24)).spacing(10).align_y(Center).into()
     }
 
     /// A slider row. `on_change` fires while dragging and `on_release` once.
@@ -362,7 +421,7 @@ impl<'a> Ui<'a> {
     ) -> Element<'a, M>
     where
         T: ToString + PartialEq + Clone + 'a,
-        M: Clone + 'a,
+        M: Clone + Debug + 'a,
     {
         // A dropdown is as wide as its widest option, which would push the label
         // out of the row when that option is a sentence.
@@ -385,8 +444,9 @@ impl<'a> Ui<'a> {
     ) -> Element<'a, M>
     where
         T: ToString + PartialEq + Clone + 'a,
-        M: Clone + 'a,
+        M: Clone + Debug + 'a,
     {
+        let selected = self.chosen(options.iter().cloned(), |o| on_select(o.clone())).or(selected);
         let height = if options.len() > 9 { Length::Fixed(320.0) } else { Shrink };
         pick_list(options, selected, on_select)
             .placeholder("Choose")
@@ -399,7 +459,7 @@ impl<'a> Ui<'a> {
     }
 
     /// A dropdown over fixed `(value, label)` pairs.
-    pub fn choose<M: Clone + 'a>(
+    pub fn choose<M: Clone + Debug + 'a>(
         self,
         options: &[(&'static str, &'static str)],
         selected: &str,
@@ -421,14 +481,19 @@ impl<'a> Ui<'a> {
     ) -> Element<'a, M>
     where
         T: PartialEq,
-        M: Clone + 'a,
+        M: Clone + Debug + 'a,
     {
-        let buttons = options.into_iter().map(|(value, label)| {
-            let on = value == *selected;
+        let options: Vec<_> = options
+            .into_iter()
+            .map(|(value, label)| (value == *selected, label, on_select(value)))
+            .collect();
+        let chosen = self.chosen(0..options.len(), |index| &options[*index].2);
+        let buttons = options.into_iter().enumerate().map(|(index, (selected, label, message))| {
+            let on = chosen.map_or(selected, |chosen| chosen == index);
             button(self.strong(label).align_x(Center).wrapping(Wrapping::None))
                 .padding([self.d(9.0), 13.0])
                 .style(style::segment(on))
-                .on_press(on_select(value))
+                .on_press(message)
                 .into()
         });
         container(row(buttons).spacing(2))
@@ -438,7 +503,7 @@ impl<'a> Ui<'a> {
     }
 
     /// One of several exclusive rows, with room for an explanation.
-    pub fn option<M: Clone + 'a>(
+    pub fn option<M: Clone + Debug + 'a>(
         self,
         icon: Icon,
         label: impl IntoFragment<'a>,
@@ -447,14 +512,18 @@ impl<'a> Ui<'a> {
         on_press: M,
     ) -> Element<'a, M> {
         let tone = if selected { Tone::Accent } else { Tone::Mute };
-        let content = row![self.icon(icon, tone), self.labels(label, hint), self.dot(selected)]
-            .spacing(14)
-            .align_y(Center);
+        let wait = self.busy.wait(&on_press);
+        let mark = match wait {
+            Some(Wait::Long) => self.spinner(Tone::Accent, 20.0),
+            _ => self.dot(selected),
+        };
+        let content =
+            row![self.icon(icon, tone), self.labels(label, hint), mark].spacing(14).align_y(Center);
         button(content)
             .padding([self.d(11.0), 18.0])
             .width(Fill)
             .style(style::row)
-            .on_press(on_press)
+            .on_press_maybe(wait.is_none().then_some(on_press))
             .into()
     }
 
@@ -531,9 +600,40 @@ impl<'a> Ui<'a> {
             .into()
     }
 
-    pub fn button<M: Clone + 'a>(
+    pub fn button<M: Clone + Debug + 'a>(
         self,
         label: impl IntoFragment<'a>,
+        kind: Kind,
+        on_press: Option<M>,
+    ) -> Element<'a, M> {
+        let wait = on_press.as_ref().and_then(|message| self.busy.wait(message));
+        let label = self.bold(label).wrapping(Wrapping::None);
+        let content: Element<'a, M> = match wait {
+            // The label stays for its width, so that nothing beside it moves.
+            Some(Wait::Long) => {
+                let hidden = |_: &Theme| text::Style { color: Some(Color::TRANSPARENT) };
+                let spinner = container(self.spinner(kind.tone(), 16.0)).center(Fill);
+                stack![label.style(hidden), spinner].into()
+            }
+            _ => label.into(),
+        };
+        self.press(content, kind, on_press.filter(|_| wait.is_none()))
+    }
+
+    /// Takes the place of a button while what it does goes on, and says so.
+    pub fn working<M: Clone + 'a>(
+        self,
+        label: impl IntoFragment<'a>,
+        kind: Kind,
+    ) -> Element<'a, M> {
+        let label = self.bold(label).wrapping(Wrapping::None);
+        let content = row![self.spinner(kind.tone(), 14.0), label].spacing(9).align_y(Center);
+        self.press(content.into(), kind, None)
+    }
+
+    fn press<M: Clone + 'a>(
+        self,
+        content: Element<'a, M>,
         kind: Kind,
         on_press: Option<M>,
     ) -> Element<'a, M> {
@@ -543,23 +643,24 @@ impl<'a> Ui<'a> {
             Kind::Danger => (style::danger, [self.d(9.0), 14.0]),
             Kind::Link => (style::link, [self.d(9.0), 6.0]),
         };
-        button(self.bold(label).wrapping(Wrapping::None))
-            .padding(padding)
-            .style(style)
-            .on_press_maybe(on_press)
-            .into()
+        button(content).padding(padding).style(style).on_press_maybe(on_press).into()
     }
 
-    pub fn icon_button<M: Clone + 'a>(
+    pub fn icon_button<M: Clone + Debug + 'a>(
         self,
         icon: Icon,
         tone: Tone,
         on_press: Option<M>,
     ) -> Element<'a, M> {
-        button(self.sized_icon(icon, tone, 18.0))
+        let wait = on_press.as_ref().and_then(|message| self.busy.wait(message));
+        let content = match wait {
+            Some(Wait::Long) => self.spinner(Tone::Accent, 18.0),
+            _ => self.sized_icon(icon, tone, 18.0),
+        };
+        button(content)
             .padding(9)
             .style(style::secondary)
-            .on_press_maybe(on_press)
+            .on_press_maybe(on_press.filter(|_| wait.is_none()))
             .into()
     }
 
@@ -579,7 +680,7 @@ impl<'a> Ui<'a> {
 
     /// A password, with a button that shows what has been typed.
     #[allow(clippy::too_many_arguments)]
-    pub fn secret<M: Clone + 'a>(
+    pub fn secret<M: Clone + Debug + 'a>(
         self,
         placeholder: &str,
         value: &str,
@@ -588,6 +689,7 @@ impl<'a> Ui<'a> {
         on_submit: Option<M>,
         on_show: M,
     ) -> Element<'a, M> {
+        let on_submit = on_submit.filter(|message| !self.is_busy(message));
         let field =
             self.field(placeholder, value, on_input).secure(!shown).on_submit_maybe(on_submit);
         let tone = if shown { Tone::Accent } else { Tone::Mute };
@@ -618,7 +720,7 @@ impl<'a> Ui<'a> {
             .align_right(Fill)
             .center_y(Fill);
         let width = if self.content < 520.0 { Fill } else { Length::Fixed(340.0) };
-        container(iced::widget::stack![input(field), icon, hint]).width(width).into()
+        container(stack![input(field), icon, hint]).width(width).into()
     }
 
     /// Space-separated controls that wrap when they run out of room.
@@ -762,14 +864,30 @@ impl<'a> Ui<'a> {
         hint: impl IntoFragment<'a>,
         action: Option<Element<'a, M>>,
     ) -> Element<'a, M> {
-        let mut content = column![
-            self.sized_icon(icon, Tone::Mute, 36.0),
-            self.heading(title).align_x(Center),
-            self.small(hint).align_x(Center),
-        ]
-        .spacing(8)
-        .align_x(Center)
-        .max_width(420);
+        self.message(self.sized_icon(icon, Tone::Mute, 36.0), title, hint, action)
+    }
+
+    /// Like [`Ui::empty`], for something that is being looked for.
+    pub fn searching<M: 'a>(
+        self,
+        title: impl IntoFragment<'a>,
+        hint: impl IntoFragment<'a>,
+    ) -> Element<'a, M> {
+        self.message(self.spinner(Tone::Accent, 36.0), title, hint, None)
+    }
+
+    fn message<M: 'a>(
+        self,
+        mark: Element<'a, M>,
+        title: impl IntoFragment<'a>,
+        hint: impl IntoFragment<'a>,
+        action: Option<Element<'a, M>>,
+    ) -> Element<'a, M> {
+        let mut content =
+            column![mark, self.heading(title).align_x(Center), self.small(hint).align_x(Center),]
+                .spacing(8)
+                .align_x(Center)
+                .max_width(420);
         if let Some(action) = action {
             content = content.push(space().height(6)).push(action);
         }
@@ -804,7 +922,7 @@ impl<'a> Ui<'a> {
     }
 
     pub fn loading<M: 'a>(self) -> Element<'a, M> {
-        self.card(self.dim("Reading from the system"))
+        self.card(self.waiting("Reading from the system"))
     }
 }
 

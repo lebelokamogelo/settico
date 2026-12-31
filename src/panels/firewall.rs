@@ -3,8 +3,8 @@ use iced::widget::column;
 
 use super::{Effect, Panel};
 use crate::icon::Icon;
-use crate::sys::ufw::{self, Firewall, Rule};
 use crate::sys::packages;
+use crate::sys::ufw::{self, Firewall, Rule};
 use crate::theme::Tone;
 use crate::ui::{Dialog, Element, Kind, Ui};
 
@@ -144,20 +144,11 @@ impl Panel for State {
                     format!("{verdict}, {direction}, from {}", rule.source)
                 };
                 let delete = Message::Delete(rule.clone());
-                ui.row(
-                    rule.title(),
-                    hint,
-                    ui.icon_button(Icon::Close, Tone::Mute, Some(delete)),
-                )
+                ui.row(rule.title(), hint, ui.icon_button(Icon::Close, Tone::Mute, Some(delete)))
             })
             .collect();
         rules.push(ui.link(Icon::Plus, Tone::Accent, "Add a rule", "", Message::Adding));
-        ui.panel(
-            "Firewall",
-            "",
-            None,
-            vec![ui.columns(policy, ui.group("Rules", rules))],
-        )
+        ui.panel("Firewall", "", None, vec![ui.columns(policy, ui.group("Rules", rules))])
     }
 
     fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
@@ -175,12 +166,8 @@ impl Panel for State {
             Message::Protocol,
             false,
         );
-        let action = ui.segments(
-            [(0, "Allow"), (1, "Block")],
-            &self.action,
-            Message::Action,
-            false,
-        );
+        let action =
+            ui.segments([(0, "Allow"), (1, "Block")], &self.action, Message::Action, false);
         let form = column![
             ui.field("Port, such as 22 or 8000:8010", &self.port, Message::Port)
                 .on_submit_maybe(valid.then_some(Message::Add)),

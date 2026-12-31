@@ -68,20 +68,27 @@ impl Panel for State {
         let Some(updates) = &self.updates else {
             return ui.panel("Updates", "", None, vec![ui.loading()]);
         };
-        let check = ui.button(
-            if self.checking { "Checking" } else { "Check now" },
-            Kind::Secondary,
-            (!self.checking && installed("checkupdates")).then_some(Message::Check),
-        );
+        let check = if self.checking {
+            ui.working("Checking", Kind::Secondary)
+        } else {
+            let ready = installed("checkupdates").then_some(Message::Check);
+            ui.button("Check now", Kind::Secondary, ready)
+        };
         let upgrade = ui.button(
             "Update everything",
             Kind::Primary,
-            (!updates.is_empty()).then_some(Message::Upgrade),
+            (!updates.is_empty() && !self.checking).then_some(Message::Upgrade),
         );
         let actions = ui.actions(vec![check, upgrade]);
         let checked = self.checked.map_or_else(|| "never".to_owned(), packages::ago);
-        let subtitle = format!("Last checked {checked}");
-        let body = if updates.is_empty() {
+        let subtitle = if self.checking {
+            "Asking the mirrors for new versions".to_owned()
+        } else {
+            format!("Last checked {checked}")
+        };
+        let body = if updates.is_empty() && self.checking {
+            ui.searching("Checking for updates", "This takes a few seconds.")
+        } else if updates.is_empty() {
             ui.empty(
                 Icon::Check,
                 "Everything is up to date",

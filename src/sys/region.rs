@@ -39,23 +39,24 @@ pub async fn zones() -> Vec<String> {
 }
 
 pub fn set_zone(before: &str, after: &str) -> Change {
-    let set = |zone: &str| Cmd::new("timedatectl").args(["set-timezone", zone]);
+    let set = |zone: &str| Cmd::new("timedatectl").args(["set-timezone", zone]).patient();
     Change::new(set(after)).undo(set(before))
 }
 
 pub fn set_ntp(on: bool) -> Change {
-    let set =
-        |on: bool| Cmd::new("timedatectl").args(["set-ntp", if on { "true" } else { "false" }]);
+    let set = |on: bool| {
+        Cmd::new("timedatectl").args(["set-ntp", if on { "true" } else { "false" }]).patient()
+    };
     Change::new(set(on)).undo(set(!on))
 }
 
 pub fn set_local_rtc(on: bool) -> Change {
-    let set =
-        |on: bool| Cmd::new("timedatectl").args(["set-local-rtc", if on { "1" } else { "0" }]);
+    let set = |on: bool| {
+        Cmd::new("timedatectl").args(["set-local-rtc", if on { "1" } else { "0" }]).patient()
+    };
     Change::new(set(on)).undo(set(!on))
 }
 
-/// `when` is `YYYY-MM-DD HH:MM`, which timedatectl validates.
 /// Whether `text` looks like `2026-01-31 14:30`, with or without seconds.
 pub fn valid_time(text: &str) -> bool {
     let numbers = |text: &str, mark: char, limits: &[(usize, u32, u32)]| {
@@ -75,7 +76,7 @@ pub fn valid_time(text: &str) -> bool {
 }
 
 pub fn set_time(when: &str) -> Change {
-    Change::new(Cmd::new("timedatectl").args(["set-time", when]))
+    Change::new(Cmd::new("timedatectl").args(["set-time", when]).patient())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +107,7 @@ pub fn set_locale(before: (&str, &str), after: (&str, &str)) -> Change {
             .arg("set-locale")
             .arg(format!("LANG={language}"))
             .args(FORMATS.iter().map(|key| format!("{key}={formats}")))
+            .patient()
     };
     Change::new(set(after)).undo(set(before))
 }
@@ -302,7 +304,7 @@ pub fn add_account(login: &str, admin: bool) -> Option<Cmd> {
 }
 
 pub fn set_hostname(before: &str, after: &str) -> Change {
-    let set = |name: &str| Cmd::new("hostnamectl").args(["set-hostname", name]);
+    let set = |name: &str| Cmd::new("hostnamectl").args(["set-hostname", name]).patient();
     Change::new(set(after)).undo(set(before))
 }
 

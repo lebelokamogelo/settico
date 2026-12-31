@@ -29,6 +29,19 @@ that to the application.
 The last step is why a switch that failed jumps back. Panels hold what the system
 reports, so there is no second copy of the state to keep in step.
 
+Meanwhile, the control that was pressed is busy: it cannot be pressed again, and
+shows a spinner if the change takes longer than a moment. This needs nothing from
+the panel. The application notes the message that led to the change, and `Ui`
+draws every control that would send the same message as busy (`ui::busy`). It
+ends when the panel has been loaded again. A panel that wants to know how a
+change went, for example to close a dialog, implements `Panel::applied`.
+
+Changes can overlap, so each has a number and a receipt of its own.
+
+Work that is not a change, such as a scan, is up to the panel. It keeps a flag
+and shows `ui.working` in place of the button. Use `watched` to run the command,
+which hands over what went wrong.
+
 An operation (`sys::Op`) is one of five things: commands, Hyprland edits, a file
 write, joining a network, or importing a VPN profile. Keeping it as data is what makes the receipt and
 Undo possible.
@@ -109,7 +122,8 @@ the compositor tiles beside this one. `sys::files` does the reading.
 
 1. Write the backend in `src/sys/`, with tests for anything that parses text.
 2. Create `src/panels/<name>.rs` with a `State` that implements `Panel`.
-3. Add a line to the `panels!` list in `src/panels/mod.rs`:
+3. In `src/panels/mod.rs`, declare the module and add a line to the `panels!`
+   list:
 
    ```rust
    Fans, fans, "fans", "Fans", Devices, Gauge, "cooling speed curve temperature";
@@ -170,6 +184,12 @@ because they need real hardware or a running desktop, or write images:
 ```sh
 # Render panels with live data. Reads only.
 SHOTS=target/shots cargo test screenshots -- --ignored
+
+# Render panels while they are at work.
+SHOTS=target/shots cargo test busy_shots -- --ignored
+
+# Join a network on a private bus. Needs dbus-daemon, touches nothing else.
+cargo test joining_waits -- --ignored
 
 # Render every dialog.
 SHOTS=target/shots cargo test dialog_shots -- --ignored

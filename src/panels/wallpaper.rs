@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use iced::futures::{StreamExt, stream};
 use iced::widget::{button, column, container, image, row, space};
 use iced::{Center, ContentFit, Fill, Task};
 
@@ -9,6 +10,7 @@ use crate::icon::Icon;
 use crate::sys::desktop::{self, Thumbnail, Wallpaper};
 use crate::sys::{files, op};
 use crate::theme::{Tone, style};
+use crate::ui::busy::Wait;
 use crate::ui::files::{PickMessage, Picker};
 use crate::ui::{Dialog, Element, Kind, Ui};
 
@@ -22,6 +24,8 @@ pub struct State {
     current: Option<Wallpaper>,
     images: Vec<PathBuf>,
     previews: HashMap<PathBuf, image::Handle>,
+    /// Images whose preview is on its way.
+    decoding: HashSet<PathBuf>,
     /// Chooses an image from anywhere else.
     picker: Option<Picker>,
 }
@@ -37,8 +41,12 @@ pub enum Message {
     UsePicked,
 }
 
-const FITS: [(&str, &str); 4] =
-    [("cover", "Fill the screen"), ("contain", "Show all of it"), ("tile", "Repeat"), ("fill", "Stretch")];
+const FITS: [(&str, &str); 4] = [
+    ("cover", "Fill the screen"),
+    ("contain", "Show all of it"),
+    ("tile", "Repeat"),
+    ("fill", "Stretch"),
+];
 
 impl State {
     fn set(&self, edit: impl FnOnce(&mut Wallpaper)) -> Effect<Message> {
@@ -71,18 +79,19 @@ impl State {
                 .content_fit(ContentFit::Fill)
                 .border_radius(ui.metrics().control_radius)
                 .into(),
-            None => container(ui.icon(Icon::Image, Tone::Mute))
-                .center_x(Fill)
-                .center_y(height)
-                .into(),
+            None => {
+                container(ui.icon(Icon::Image, Tone::Mute)).center_x(Fill).center_y(height).into()
+            }
         };
+        let message = Message::Use(path.clone());
+        let wait = ui.busy.wait(&message);
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let label = row![
             ui.small(name).width(Fill).wrapping(iced::widget::text::Wrapping::None),
-            if selected {
-                ui.sized_icon(Icon::Check, Tone::Accent, 16.0)
-            } else {
-                space().into()
+            match wait {
+                Some(Wait::Long) => ui.spinner(Tone::Accent, 16.0),
+                _ if selected => ui.sized_icon(Icon::Check, Tone::Accent, 16.0),
+                _ => space().into(),
             },
         ]
         .align_y(Center)
@@ -91,23 +100,24 @@ impl State {
             .padding(RING)
             .width(Fill)
             .style(style::thumbnail(selected))
-            .on_press(Message::Use(path.clone()))
+            .on_press_maybe(wait.is_none().then_some(message))
             .into()
     }
 }
 
-/// Decodes previews one after another, on a thread that may block.
+/// Decodes previews a few at a time, on threads that may block.
+///
+/// A photo takes a hundred megabytes or more while it is being decoded, so a
+/// whole folder at once could use up the memory.
 fn previews(paths: Vec<PathBuf>) -> Task<Message> {
-    Task::batch(paths.into_iter().map(|path| {
-        Task::perform(
-            async move {
-                let source = path.clone();
-                let preview = tokio::task::spawn_blocking(move || desktop::thumbnail(&source));
-                (path, preview.await.ok().flatten())
-            },
-            |(path, preview)| Message::Preview(path, preview),
-        )
-    }))
+    const AT_ONCE: usize = 4;
+    let decode = |path: PathBuf| async move {
+        let source = path.clone();
+        let preview = tokio::task::spawn_blocking(move || desktop::thumbnail(&source));
+        (path, preview.await.ok().flatten())
+    };
+    let decoded = stream::iter(paths).map(decode).buffered(AT_ONCE);
+    Task::run(decoded, |(path, preview)| Message::Preview(path, preview))
 }
 
 impl Panel for State {
@@ -129,18 +139,27 @@ impl Panel for State {
                     images.insert(0, used);
                 }
                 self.current = Some(current);
-                let missing =
-                    images.iter().filter(|p| !self.previews.contains_key(*p)).cloned().collect();
+                let missing: Vec<_> = images
+                    .iter()
+                    .filter(|path| !self.previews.contains_key(*path))
+                    .filter(|path| !self.decoding.contains(*path))
+                    .cloned()
+                    .collect();
+                self.decoding.extend(missing.iter().cloned());
                 self.images = images;
-                Effect::task(previews(missing))
+                if missing.is_empty() { Effect::none() } else { Effect::task(previews(missing)) }
             }
             Message::Preview(path, Some(preview)) => {
+                self.decoding.remove(&path);
                 let handle =
                     image::Handle::from_rgba(preview.width, preview.height, preview.pixels);
                 self.previews.insert(path, handle);
                 Effect::none()
             }
-            Message::Preview(_, None) => Effect::none(),
+            Message::Preview(path, None) => {
+                self.decoding.remove(&path);
+                Effect::none()
+            }
             Message::Use(path) => self.choose(&path),
             Message::Fit(fit) => self.set(|paper| fit.clone_into(&mut paper.fit)),
             Message::Browse => {
@@ -178,10 +197,7 @@ impl Panel for State {
             .map(|path| self.card(ui, path, width, path.as_os_str() == current.path.as_str()))
             .collect();
         let browse = ui.button("Choose an image", Kind::Primary, Some(Message::Browse));
-        let mut body = vec![ui.group(
-            "",
-            vec![ui.row("Placement", "", fit)],
-        )];
+        let mut body = vec![ui.group("", vec![ui.row("Placement", "", fit)])];
         if self.images.is_empty() {
             body.push(ui.empty(
                 Icon::Image,
@@ -212,5 +228,22 @@ impl Panel for State {
         let Some(current) = &self.current else { return String::new() };
         let stem = Path::new(&current.path).file_stem().unwrap_or_default();
         stem.to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_does_not_decode_the_same_previews_again() {
+        let mut state = State::default();
+        let images = vec![PathBuf::from("/a.png"), PathBuf::from("/b.png")];
+        let paper = Wallpaper { path: String::new(), fit: "cover".into() };
+        let load = || Message::Loaded(paper.clone(), images.clone());
+        assert_eq!(state.update(load()).task.units(), 1);
+        assert_eq!(state.update(load()).task.units(), 0);
+        let _ = state.update(Message::Preview("/a.png".into(), None));
+        assert_eq!(state.decoding.len(), 1);
     }
 }

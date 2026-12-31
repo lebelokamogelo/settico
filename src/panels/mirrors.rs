@@ -49,7 +49,11 @@ impl Panel for State {
                     ui.row(
                         server.as_str(),
                         "",
-                        if index == 0 { ui.badge("In use") } else { ui.small(format!("{}", index + 1)).into() },
+                        if index == 0 {
+                            ui.badge("In use")
+                        } else {
+                            ui.small(format!("{}", index + 1)).into()
+                        },
                     )
                 }));
                 if list.servers.len() > SHOWN {

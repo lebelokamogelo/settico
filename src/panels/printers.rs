@@ -43,10 +43,8 @@ async fn load() -> Data {
     if !installed("lpstat") {
         return Data::default();
     }
-    let (running, text) = tokio::join!(
-        services::is_active(Scope::System, SOCKET),
-        query("lpstat", ["-p", "-d"])
-    );
+    let (running, text) =
+        tokio::join!(services::is_active(Scope::System, SOCKET), query("lpstat", ["-p", "-d"]));
     Data { installed: true, running, printers: parse(&text.unwrap_or_default()) }
 }
 

@@ -5,11 +5,13 @@
 //! so that the password never appears in a process listing.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::export::ordered_stream::OrderedStreamExt;
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 
 use super::rfkill::{self, Radio};
-use super::{Cmd, Result, query};
+use super::{Cmd, Error, Result, query};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Security {
@@ -258,12 +260,15 @@ pub fn set_wifi(on: bool) -> Cmd {
     Cmd::new("nmcli").args(["radio", "wifi", on_off(on)])
 }
 
+/// Scans and waits for what it finds. `nmcli device wifi rescan` only asks for a
+/// scan and returns long before there is anything new to list.
 pub fn rescan() -> Cmd {
-    Cmd::new("nmcli").args(["device", "wifi", "rescan"])
+    Cmd::new("nmcli").args(["-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes"])
 }
 
 pub fn up(uuid: &str) -> Cmd {
-    Cmd::new("nmcli").args(["connection", "up", "uuid", uuid])
+    // nmcli stops waiting by itself after 90 seconds.
+    Cmd::new("nmcli").args(["connection", "up", "uuid", uuid]).patient()
 }
 
 pub fn down(uuid: &str) -> Cmd {
@@ -360,22 +365,114 @@ impl Join {
     }
 
     pub async fn activate(&self) -> Result<()> {
-        const SERVICE: &str = "org.freedesktop.NetworkManager";
-        let bus = zbus::Connection::system().await?;
-        let manager =
-            zbus::Proxy::new(&bus, SERVICE, "/org/freedesktop/NetworkManager", SERVICE).await?;
+        self.activate_on(&zbus::Connection::system().await?).await
+    }
+
+    /// Adds the profile and waits until it is connected. NetworkManager answers
+    /// as soon as it starts to try, which says nothing about the password.
+    ///
+    /// A profile that does not work is removed again. It would be listed as a
+    /// saved network, with no way to enter another password.
+    async fn activate_on(&self, bus: &zbus::Connection) -> Result<()> {
+        let manager = proxy(bus, "/org/freedesktop/NetworkManager", SERVICE).await?;
         let device: OwnedObjectPath =
             manager.call("GetDeviceByIpIface", &(self.device.as_str(),)).await?;
+        // Followed from before the start, so that a quick failure is not missed.
+        let interface = "org.freedesktop.NetworkManager.Device";
+        let radio = proxy(bus, device.clone(), interface).await?;
+        let mut changes = radio.receive_signal("StateChanged").await?;
+
         let any = OwnedObjectPath::try_from("/").expect("the root path is valid");
-        let _: (OwnedObjectPath, OwnedObjectPath) =
+        let (profile, active): (OwnedObjectPath, OwnedObjectPath) =
             manager.call("AddAndActivateConnection", &(self.settings(), device, any)).await?;
-        Ok(())
+
+        let interface = "org.freedesktop.NetworkManager.Connection.Active";
+        let active = proxy(bus, active, interface).await?;
+        let connected = async {
+            loop {
+                tokio::select! {
+                    // A failure is reported with its reason before the attempt
+                    // disappears, so that is looked at first.
+                    biased;
+                    Some(change) = changes.next() => {
+                        let (state, _, reason): (u32, u32, u32) = change.body().deserialize()?;
+                        if state == DEVICE_FAILED {
+                            return Err(Error::new(self.explain(reason)));
+                        }
+                    }
+                    () = tokio::time::sleep(POLL) => {
+                        match active.get_property::<u32>("State").await {
+                            Ok(ACTIVATED) => return Ok(()),
+                            Ok(DEACTIVATED) | Err(_) => return Err(Error::new(self.explain(0))),
+                            Ok(_) => {}
+                        }
+                    }
+                }
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, connected)
+            .await
+            .unwrap_or_else(|_| Err(Error::new(self.explain(0))));
+        if result.is_err() {
+            let interface = "org.freedesktop.NetworkManager.Settings.Connection";
+            let profile = proxy(bus, profile, interface).await?;
+            // What went wrong before is what the user has to know.
+            let _ = profile.call::<_, _, ()>("Delete", &()).await;
+        }
+        result
     }
+
+    /// Words for a `NMDeviceStateReason`.
+    fn explain(&self, reason: u32) -> String {
+        if self.hotspot {
+            return "The hotspot could not be started".to_owned();
+        }
+        let name = &self.ssid;
+        match reason {
+            // No secrets, and the ways a handshake ends over wrong ones.
+            7 | 8 | 10 | 11 if self.auth != Auth::Open => {
+                format!("{name} did not accept the password, or is too far away")
+            }
+            5 | 15..=17 => format!("{name} did not give this computer an address"),
+            53 => format!("{name} is out of range"),
+            _ => format!("Could not connect to {name}"),
+        }
+    }
+}
+
+const SERVICE: &str = "org.freedesktop.NetworkManager";
+/// `NM_DEVICE_STATE_FAILED`
+const DEVICE_FAILED: u32 = 120;
+/// `NM_ACTIVE_CONNECTION_STATE_ACTIVATED` and `_DEACTIVATED`
+const ACTIVATED: u32 = 2;
+const DEACTIVATED: u32 = 4;
+const POLL: Duration = Duration::from_millis(250);
+/// NetworkManager gives up earlier in most cases.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+async fn proxy<'a, P>(
+    bus: &zbus::Connection,
+    path: P,
+    interface: &'a str,
+) -> zbus::Result<zbus::Proxy<'a>>
+where
+    P: TryInto<ObjectPath<'a>, Error: Into<zbus::Error>>,
+{
+    zbus::proxy::Builder::new(bus)
+        .destination(SERVICE)?
+        .path(path)?
+        .interface(interface)?
+        // Each state is read when it is needed.
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn splits_escaped_fields() {
@@ -440,5 +537,120 @@ mod tests {
         assert_eq!(signature("802-1x", "eap"), "as");
         assert_eq!(signature("802-1x", "system-ca-certs"), "b");
         assert_eq!(settings["802-11-wireless-security"]["key-mgmt"], Value::from("wpa-eap"));
+    }
+
+    /// Stands in for NetworkManager. An attempt ends the way `reason` says, or
+    /// succeeds without one.
+    struct Manager {
+        reason: Option<u32>,
+        deleted: Arc<AtomicBool>,
+    }
+
+    const DEVICE: &str = "/org/freedesktop/NetworkManager/Devices/1";
+    const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+    const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager")]
+    impl Manager {
+        fn get_device_by_ip_iface(&self, _name: &str) -> OwnedObjectPath {
+            DEVICE.try_into().unwrap()
+        }
+
+        async fn add_and_activate_connection(
+            &self,
+            _settings: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>,
+            _device: OwnedObjectPath,
+            _object: OwnedObjectPath,
+            #[zbus(object_server)] server: &zbus::ObjectServer,
+            #[zbus(connection)] bus: &zbus::Connection,
+        ) -> (OwnedObjectPath, OwnedObjectPath) {
+            // Activating at first. A failed attempt is gone a moment later.
+            server.at(ACTIVE, Attempt(1)).await.unwrap();
+            server.at(PROFILE, Profile(self.deleted.clone())).await.unwrap();
+            let (reason, bus) = (self.reason, bus.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let server = bus.object_server();
+                server.remove::<Attempt, _>(ACTIVE).await.unwrap();
+                match reason {
+                    Some(reason) => {
+                        let interface = "org.freedesktop.NetworkManager.Device";
+                        let body = (DEVICE_FAILED, 60_u32, reason);
+                        bus.emit_signal(None::<&str>, DEVICE, interface, "StateChanged", &body)
+                            .await
+                            .unwrap();
+                    }
+                    None => {
+                        server.at(ACTIVE, Attempt(ACTIVATED)).await.unwrap();
+                    }
+                }
+            });
+            (PROFILE.try_into().unwrap(), ACTIVE.try_into().unwrap())
+        }
+    }
+
+    struct Attempt(u32);
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
+    impl Attempt {
+        #[zbus(property)]
+        fn state(&self) -> u32 {
+            self.0
+        }
+    }
+
+    struct Profile(Arc<AtomicBool>);
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
+    impl Profile {
+        fn delete(&self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Joins a network on a bus of its own, where nothing reaches the system:
+    ///
+    ///     cargo test joining_waits -- --ignored
+    #[tokio::test]
+    #[ignore = "needs dbus-daemon"]
+    async fn joining_waits_for_the_outcome_and_leaves_no_broken_profile() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        for (reason, expected) in [
+            (None, Ok(())),
+            (Some(7), Err("Home did not accept the password, or is too far away")),
+            (Some(17), Err("Home did not give this computer an address")),
+        ] {
+            let mut daemon = tokio::process::Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address"])
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut lines = BufReader::new(daemon.stdout.take().unwrap()).lines();
+            let address = lines.next_line().await.unwrap().unwrap();
+            let connect = || zbus::connection::Builder::address(address.as_str()).unwrap();
+            let deleted = Arc::new(AtomicBool::new(false));
+            let manager = Manager { reason, deleted: deleted.clone() };
+            let _service = connect()
+                .name(SERVICE)
+                .unwrap()
+                .serve_at("/org/freedesktop/NetworkManager", manager)
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let join = Join {
+                device: "wlan0".into(),
+                ssid: "Home".into(),
+                auth: Auth::Psk("hunter22".into()),
+                hotspot: false,
+            };
+            let started = std::time::Instant::now();
+            let result = join.activate_on(&connect().build().await.unwrap()).await;
+            assert!(started.elapsed() >= Duration::from_millis(400), "answered too early");
+            assert_eq!(result.map_err(|error| error.to_string()), expected.map_err(str::to_owned));
+            assert_eq!(deleted.load(Ordering::Relaxed), reason.is_some());
+        }
     }
 }

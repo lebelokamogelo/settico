@@ -41,8 +41,9 @@ impl State {
         // A colon separates fields in /etc/passwd and a comma fields in GECOS.
         let renamed = name != me.name && !name.is_empty() && !name.contains([':', ',']);
         let rename = row![
-            ui.field("Full name", &self.name, Message::Name)
-                .on_submit_maybe(renamed.then_some(Message::SaveName)),
+            ui.field("Full name", &self.name, Message::Name).on_submit_maybe(
+                (renamed && !ui.is_busy(&Message::SaveName)).then_some(Message::SaveName)
+            ),
             ui.button("Save", Kind::Secondary, renamed.then_some(Message::SaveName)),
         ]
         .spacing(8)
@@ -136,8 +137,7 @@ impl Panel for State {
                 let login = account.login.clone();
                 // Without any administrator nobody could undo this.
                 let locked = account.admin && admins < 2;
-                let toggle =
-                    (!locked).then_some(move |on| Message::Admin(login.clone(), on));
+                let toggle = (!locked).then_some(move |on| Message::Admin(login.clone(), on));
                 ui.icon_row(
                     Icon::User,
                     Tone::Mute,
@@ -148,8 +148,7 @@ impl Panel for State {
             })
             .collect();
         others.push(ui.link(Icon::Plus, Tone::Accent, "Add an account", "", Message::Adding));
-        let everyone =
-            ui.group("Everyone. The switch makes someone an administrator.", others);
+        let everyone = ui.group("Everyone. The switch makes someone an administrator.", others);
         let body = match self.me() {
             Some(me) => ui.columns(self.mine(ui, me, &accounts.shells), everyone),
             None => everyone,

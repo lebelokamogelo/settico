@@ -1,5 +1,6 @@
 //! The application shell: navigation, the receipt bar and the theme.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -19,7 +20,8 @@ use crate::panels::{self, Effect, Id, Panels, Request, Section, Watch, home};
 use crate::sys::{self, Op, Session, desktop};
 use crate::theme::style::{self, Tone};
 use crate::theme::{Library, Theme, library};
-use crate::ui::{Dialog, Element, Kind, Ui, Width, dialog};
+use crate::ui::busy::Key;
+use crate::ui::{Busy, Dialog, Element, Kind, Ui, Width, dialog};
 
 pub struct App {
     config: Config,
@@ -30,7 +32,12 @@ pub struct App {
     active: Id,
     /// The panel last open in each section, so the rail returns to it.
     visited: Vec<(Section, Id)>,
-    receipt: Option<Receipt>,
+    /// What happened last. More than one only while changes overlap.
+    receipts: Vec<Receipt>,
+    /// Counts changes, so that each result finds the one it belongs to.
+    changes: u64,
+    /// The changes under way in each panel.
+    busy: HashMap<Id, Busy>,
     /// The package operation under way, or the last one until it is dismissed.
     job: Option<Job>,
     focused: bool,
@@ -40,12 +47,25 @@ pub struct App {
 
 const STRIP: &str = "strip";
 
-/// The last change, as shown at the bottom of the window.
+/// What a panel shows while it changes nothing.
+static IDLE: Busy = Busy::new();
+
+/// A change, as shown at the bottom of the window.
 struct Receipt {
+    source: Source,
     text: String,
     state: Progress,
     undo: Option<Op>,
     panel: Id,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Change(u64),
+    /// The package operation.
+    Job,
+    /// Something to tell that is not about a change of its own.
+    Note,
 }
 
 enum Progress {
@@ -62,9 +82,13 @@ pub enum Message {
     Open(Id),
     OpenSection(Section),
     Refresh(Id),
-    Applied(Id, sys::Result<()>),
-    Undo,
-    Dismiss,
+    Applied(u64, Id, sys::Result<()>),
+    /// A change is taking long.
+    Lingers(u64, Id),
+    /// The panel shows the result of a change.
+    Settled(u64, Id),
+    Undo(Source),
+    Dismiss(Source),
     CloseDialog,
     Key(keyboard::Event),
     Focused(bool),
@@ -89,7 +113,9 @@ impl App {
             panels: Panels::default(),
             active,
             visited: Vec::new(),
-            receipt: None,
+            receipts: Vec::new(),
+            changes: 0,
+            busy: HashMap::new(),
             job: None,
             // The compositor says so once it is. A window that opens on another
             // workspace must not start polling before anyone looks at it.
@@ -142,7 +168,7 @@ impl App {
             match next {
                 Ok(Some(Action::Output(message))) => {
                     let effect = self.panels.update(message);
-                    later.push(self.settle(self.active, effect));
+                    later.push(self.settle(self.active, None, effect));
                 }
                 // Loading a panel has no business with the window.
                 Ok(Some(_)) => {}
@@ -207,15 +233,47 @@ impl App {
         self.apply_theme();
     }
 
-    fn run(&mut self, panel: Id, op: Op, undo: Option<Op>) -> Task<Message> {
-        self.receipt = Some(Receipt { text: op.describe(), state: Progress::Running, undo, panel });
-        Task::perform(op.apply(), move |result| Message::Applied(panel, result))
+    /// Starts a change. `key` names the control behind it.
+    fn run(&mut self, panel: Id, key: Option<Key>, op: Op, undo: Option<Op>) -> Task<Message> {
+        /// Long enough for most changes to be over.
+        const LINGERS: Duration = Duration::from_millis(120);
+
+        self.changes += 1;
+        let change = self.changes;
+        self.busy.entry(panel).or_default().start(change, key);
+        self.tell(Receipt {
+            source: Source::Change(change),
+            text: op.describe(),
+            state: Progress::Running,
+            undo,
+            panel,
+        });
+        Task::batch([
+            Task::perform(op.apply(), move |result| Message::Applied(change, panel, result)),
+            Task::future(async move {
+                tokio::time::sleep(LINGERS).await;
+                Message::Lingers(change, panel)
+            }),
+        ])
     }
 
-    fn settle(&mut self, panel: Id, effect: Effect<panels::Message>) -> Task<Message> {
+    /// Shows a receipt in place of those that are over.
+    fn tell(&mut self, receipt: Receipt) {
+        self.receipts.retain(|known| {
+            matches!(known.state, Progress::Running) && known.source != receipt.source
+        });
+        self.receipts.push(receipt);
+    }
+
+    fn settle(
+        &mut self,
+        panel: Id,
+        key: Option<Key>,
+        effect: Effect<panels::Message>,
+    ) -> Task<Message> {
         let mut tasks = vec![effect.task.map(Message::Panel)];
         if let Some(change) = effect.change {
-            tasks.push(self.run(panel, change.apply, change.undo));
+            tasks.push(self.run(panel, key, change.apply, change.undo));
         }
         match effect.request {
             None => {}
@@ -235,7 +293,8 @@ impl App {
             Some(Request::Run(session)) => tasks.push(self.start(panel, session)),
             Some(Request::Report(error)) => self.report(panel, error.to_string()),
             Some(Request::Done(text)) => {
-                self.receipt = Some(Receipt { text, state: Progress::Done, undo: None, panel });
+                let (source, state) = (Source::Note, Progress::Done);
+                self.tell(Receipt { source, text, state, undo: None, panel });
             }
         }
         Task::batch(tasks)
@@ -251,7 +310,8 @@ impl App {
         let panel = if panel == Id::Home { Id::Updates } else { panel };
         let (job, task) = Job::start(panel, session);
         let text = job.command();
-        self.receipt = Some(Receipt { text, state: Progress::Running, undo: None, panel });
+        let (source, state) = (Source::Job, Progress::Running);
+        self.tell(Receipt { source, text, state, undo: None, panel });
         self.job = Some(job);
         let open = if self.active == panel { Task::none() } else { self.open(panel) };
         Task::batch([open, task.map(Message::Job)])
@@ -261,18 +321,15 @@ impl App {
         let Some(job) = &mut self.job else { return Task::none() };
         let panel = job.panel;
         let command = job.command();
-        let mut settle = |state: Progress| {
-            self.receipt = Some(Receipt { text: command.clone(), state, undo: None, panel });
-        };
         let next = job.update(message);
         let closing = job.closing.filter(|_| matches!(next, Next::Finished | Next::Stopped(_)));
-        match next {
+        let state = match next {
             Next::Nothing => return Task::none(),
-            Next::Finished => settle(Progress::Done),
-            Next::Failed(reason) => settle(Progress::Failed(reason)),
+            Next::Finished => Progress::Done,
+            Next::Failed(reason) => Progress::Failed(reason),
             Next::Stopped(reason) => {
-                settle(Progress::Stopped(reason));
                 self.job = None;
+                Progress::Stopped(reason)
             }
             Next::Close => {
                 self.job = None;
@@ -280,8 +337,9 @@ impl App {
             }
             Next::Retry(session) => return self.start(panel, session),
             Next::Open(id) => return self.open(id),
-            Next::Run(cmd) => return self.run(panel, cmd.into(), None),
-        }
+            Next::Run(cmd) => return self.run(panel, None, cmd.into(), None),
+        };
+        self.conclude(Receipt { source: Source::Job, text: command, state, undo: None, panel });
         if let Some(window) = closing {
             return window::close(window);
         }
@@ -303,8 +361,17 @@ impl App {
         if self.active == panel { Task::none() } else { self.open(panel) }
     }
 
+    /// Shows how something has ended, in the place where it said it was running.
+    fn conclude(&mut self, receipt: Receipt) {
+        match self.receipts.iter_mut().find(|known| known.source == receipt.source) {
+            Some(known) => *known = receipt,
+            None => self.tell(receipt),
+        }
+    }
+
     fn report(&mut self, panel: Id, reason: String) {
-        self.receipt = Some(Receipt {
+        self.tell(Receipt {
+            source: Source::Note,
             text: String::new(),
             state: Progress::Failed(reason),
             undo: None,
@@ -315,17 +382,15 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Panel(message) => {
-                let id = message.id();
+                let (id, key) = (message.id(), message.key());
                 let open = self.has_dialog();
                 let effect = self.panels.update(message);
                 let opened = !open && self.has_dialog();
-                if opened
-                    && matches!(&self.receipt, Some(r) if matches!(r.state, Progress::Failed(_)))
-                {
+                if opened {
                     // An old failure is not about this dialog.
-                    self.receipt = None;
+                    self.receipts.retain(|r| !matches!(r.state, Progress::Failed(_)));
                 }
-                let settle = self.settle(id, effect);
+                let settle = self.settle(id, key, effect);
                 if opened {
                     let focus =
                         task::widget(scope(WidgetId::new(dialog::ID), focusable::focus_next()));
@@ -344,29 +409,50 @@ impl App {
                 }
             }
             Message::Refresh(id) => self.panels.refresh(id).map(Message::Panel),
-            Message::Applied(panel, result) => {
-                if let Some(receipt) = &mut self.receipt {
-                    receipt.state = match result {
-                        Ok(()) => Progress::Done,
-                        Err(error) => Progress::Failed(error.to_string()),
-                    };
+            Message::Applied(change, panel, result) => {
+                let key = self.busy.get(&panel).and_then(|busy| busy.key(change));
+                if let Some(key) = key {
+                    self.panels.applied(panel, key, result.is_ok());
+                }
+                let source = Source::Change(change);
+                match (self.receipts.iter_mut().find(|known| known.source == source), result) {
+                    (Some(receipt), Ok(())) => receipt.state = Progress::Done,
+                    (Some(receipt), Err(error)) => {
+                        receipt.state = Progress::Failed(error.to_string());
+                    }
+                    // It has been dismissed, but a failure is still news.
+                    (None, Err(error)) => self.report(panel, error.to_string()),
+                    (None, Ok(())) => {}
                 }
                 // Reload on failure too, so that a switch that did not take
-                // effect goes back to where it was.
+                // effect goes back to where it was. The control stays busy until
+                // then, or it would show the old state for a moment.
                 let reload = self.panels.load(panel).map(Message::Panel);
+                let reload = reload.chain(Task::done(Message::Settled(change, panel)));
                 let look = Task::perform(desktop::look(), |look| Message::Desktop(look.dark));
                 if self.config.follow_desktop { Task::batch([reload, look]) } else { reload }
             }
-            Message::Undo => {
-                let Some(receipt) = &mut self.receipt else { return Task::none() };
-                let panel = receipt.panel;
-                match receipt.undo.take() {
-                    Some(undo) => self.run(panel, undo, None),
+            Message::Lingers(change, panel) => {
+                if let Some(busy) = self.busy.get_mut(&panel) {
+                    busy.linger(change);
+                }
+                Task::none()
+            }
+            Message::Settled(change, panel) => {
+                if let Some(busy) = self.busy.get_mut(&panel) {
+                    busy.finish(change);
+                }
+                Task::none()
+            }
+            Message::Undo(source) => {
+                let receipt = self.receipts.iter_mut().find(|receipt| receipt.source == source);
+                match receipt.and_then(|receipt| Some((receipt.panel, receipt.undo.take()?))) {
+                    Some((panel, undo)) => self.run(panel, None, undo, None),
                     None => Task::none(),
                 }
             }
-            Message::Dismiss => {
-                self.receipt = None;
+            Message::Dismiss(source) => {
+                self.receipts.retain(|receipt| receipt.source != source);
                 Task::none()
             }
             Message::CloseDialog => {
@@ -374,7 +460,7 @@ impl App {
                     return Task::none();
                 }
                 let effect = self.panels.dismiss(self.active);
-                self.settle(self.active, effect)
+                self.settle(self.active, None, effect)
             }
             Message::Job(message) => self.job(message),
             Message::CloseRequested(window) => self.close(window),
@@ -498,11 +584,16 @@ impl App {
         self.panels.dialog(self.active, ui).map(|dialog| dialog.map(Message::Panel))
     }
 
+    fn busy(&self) -> &Busy {
+        self.busy.get(&self.active).unwrap_or(&IDLE)
+    }
+
     fn dialog_ui(&self, window: f32) -> Ui<'_> {
         Ui {
             theme: &self.theme,
             config: &self.config,
             library: &self.library,
+            busy: self.busy(),
             width: Width::of(window),
             content: dialog::content_width(window),
         }
@@ -521,8 +612,14 @@ impl App {
         let rail = if width == Width::Narrow { 0.0 } else { m.rail_width };
         let sidebar = if width == Width::Wide && !alone { m.sidebar_width } else { 0.0 };
         let content = size.width - rail - sidebar - 2.0 * Ui::side_padding(m, width);
-        let ui =
-            Ui { theme: &self.theme, config: &self.config, library: &self.library, width, content };
+        let ui = Ui {
+            theme: &self.theme,
+            config: &self.config,
+            library: &self.library,
+            busy: self.busy(),
+            width,
+            content,
+        };
 
         let here = self.job.as_ref().filter(|job| job.panel == self.active);
         let content = match here {
@@ -536,14 +633,15 @@ impl App {
         }
         // The reminder says the same and more.
         let repeats = |receipt: &Receipt| {
-            elsewhere.is_some_and(|job| job.panel == receipt.panel)
+            elsewhere.is_some()
+                && receipt.source == Source::Job
                 && matches!(receipt.state, Progress::Running)
         };
-        if let Some(receipt) = &self.receipt
-            && (self.config.receipt || matches!(receipt.state, Progress::Failed(_)))
-            && !repeats(receipt)
-        {
-            page = page.push(self.receipt(ui, receipt));
+        for receipt in &self.receipts {
+            let shown = self.config.receipt || matches!(receipt.state, Progress::Failed(_));
+            if shown && !repeats(receipt) {
+                page = page.push(self.receipt(ui, receipt));
+            }
         }
         let page = container(page).style(style::content).width(Fill).height(Fill);
 
@@ -555,7 +653,7 @@ impl App {
             Width::Narrow if alone => column![page, self.rail(ui)].into(),
             Width::Narrow => column![self.strip(ui), page, self.rail(ui)].into(),
         };
-        let failure = self.receipt.as_ref().and_then(|receipt| match &receipt.state {
+        let failure = self.receipts.iter().rev().find_map(|receipt| match &receipt.state {
             Progress::Failed(reason) if receipt.panel == self.active => Some(reason.as_str()),
             _ => None,
         });
@@ -663,9 +761,12 @@ impl App {
 
     /// Keeps a package operation in sight while another panel is open.
     fn reminder<'a>(&'a self, ui: Ui<'a>, job: &'a Job) -> Element<'a, Message> {
-        let tone = if job.asks() { Tone::Warning } else { Tone::Accent };
+        let mark = match job.asks() {
+            true => ui.sized_icon(Icon::Package, Tone::Warning, 18.0),
+            false => ui.spinner(Tone::Accent, 18.0),
+        };
         let content = row![
-            ui.sized_icon(Icon::Package, tone, 18.0),
+            mark,
             ui.strong(job.summary()).width(Fill),
             ui.button("Show", Kind::Link, Some(Message::Open(job.panel))),
         ]
@@ -692,19 +793,22 @@ impl App {
         let text = container(ui.mono(text).style(style::ink(tone)).wrapping(wrapping))
             .width(Fill)
             .clip(true);
-        let mut content = row![].spacing(14).align_y(Center);
+        let running = matches!(receipt.state, Progress::Running);
+        let spinner = running.then(|| ui.spinner(Tone::Accent, 14.0));
+        let mut content = row![].push(spinner).spacing(14).align_y(Center);
         if ui.width != Width::Narrow {
             content = content.push(ui.small(label));
         }
         content = content.push(text);
         if receipt.undo.is_some() && matches!(receipt.state, Progress::Done) {
-            content = content.push(ui.button("Undo", Kind::Link, Some(Message::Undo)));
+            content =
+                content.push(ui.button("Undo", Kind::Link, Some(Message::Undo(receipt.source))));
         }
         content = content.push(
             button(ui.sized_icon(Icon::Close, Tone::Mute, 16.0))
                 .padding(8)
                 .style(style::ghost)
-                .on_press(Message::Dismiss),
+                .on_press(Message::Dismiss(receipt.source)),
         );
         let side = Ui::side_padding(ui.metrics(), ui.width);
         let bar = container(content).padding([ui.d(8.0), side]).width(Fill).align_y(Center);
@@ -794,7 +898,9 @@ mod tests {
             panels: Panels::default(),
             active: Id::Home,
             visited: Vec::new(),
-            receipt: None,
+            receipts: Vec::new(),
+            changes: 0,
+            busy: HashMap::new(),
             job: None,
             focused: true,
             previewing: false,
@@ -899,10 +1005,10 @@ mod tests {
     fn undo_is_offered_once() {
         let mut app = app();
         let write = |value: &str| Op::from(sys::Cmd::new("true").arg(value));
-        let _ = app.run(Id::Power, write("new"), Some(write("old")));
-        let _ = app.update(Message::Applied(Id::Power, Ok(())));
-        let _ = app.update(Message::Undo);
-        let receipt = app.receipt.as_ref().unwrap();
+        let _ = app.run(Id::Power, None, write("new"), Some(write("old")));
+        let _ = app.update(Message::Applied(1, Id::Power, Ok(())));
+        let _ = app.update(Message::Undo(Source::Change(1)));
+        let [receipt] = app.receipts.as_slice() else { panic!("one change, one receipt") };
         assert_eq!(receipt.text, "true old");
         assert!(receipt.undo.is_none());
     }
@@ -910,10 +1016,102 @@ mod tests {
     #[test]
     fn failures_are_shown_with_their_reason() {
         let mut app = app();
-        let _ = app.run(Id::Power, sys::Cmd::new("false").into(), None);
-        let _ = app.update(Message::Applied(Id::Power, Err(sys::Error::new("No permission"))));
+        let _ = app.run(Id::Power, None, sys::Cmd::new("false").into(), None);
+        let _ = app.update(Message::Applied(1, Id::Power, Err(sys::Error::new("No permission"))));
         let mut ui = simulate(&app, SIZES[0].1);
         assert!(ui.find("No permission").is_ok());
+    }
+
+    #[test]
+    fn overlapping_changes_keep_their_own_outcome() {
+        let mut app = app();
+        let change = |name: &str| Op::from(sys::Cmd::new("true").arg(name));
+        let _ = app.run(Id::Power, None, change("first"), None);
+        let _ = app.run(Id::Power, None, change("second"), Some(change("back")));
+        let _ = app.update(Message::Applied(1, Id::Power, Err(sys::Error::new("No permission"))));
+        let state = |app: &App, index: usize| match &app.receipts[index].state {
+            Progress::Running => "running",
+            Progress::Failed(_) => "failed",
+            _ => "done",
+        };
+        assert_eq!((state(&app, 0), state(&app, 1)), ("failed", "running"));
+        let _ = app.update(Message::Applied(2, Id::Power, Ok(())));
+        assert_eq!((state(&app, 0), state(&app, 1)), ("failed", "done"));
+        assert!(app.receipts[1].undo.is_some());
+        // The next change takes the place of both.
+        let _ = app.run(Id::Power, None, change("third"), None);
+        assert_eq!(app.receipts.len(), 1);
+        // A failure is told even if nobody follows the change any more.
+        let _ = app.update(Message::Dismiss(Source::Change(3)));
+        let _ = app.update(Message::Applied(3, Id::Power, Err(sys::Error::new("Too late"))));
+        assert!(simulate(&app, SIZES[0].1).find("Too late").is_ok());
+    }
+
+    #[test]
+    fn a_control_waits_until_its_change_shows() {
+        let (_, id, messages) = dialogs().into_iter().find(|(n, ..)| *n == "service").unwrap();
+        let mut app = with_dialog(id, messages);
+        let press = |app: &App| -> Option<Message> {
+            let mut ui = simulate(app, SIZES[0].1);
+            let _ = ui.click("Restart").unwrap();
+            ui.into_messages().next()
+        };
+        let restart = press(&app).expect("the button works");
+        let _ = app.update(restart);
+        assert!(press(&app).is_none(), "a second press must not start it again");
+        assert!(!app.busy().lingers());
+        let _ = app.update(Message::Lingers(1, id));
+        assert!(app.busy().lingers() && press(&app).is_none());
+        let _ = app.update(Message::Applied(1, id, Err(sys::Error::new("Timed out"))));
+        assert!(press(&app).is_none(), "the panel still shows what was before");
+        let _ = app.update(Message::Settled(1, id));
+        assert!(app.busy().is_empty());
+        assert!(press(&app).is_some(), "it can be tried again");
+    }
+
+    #[test]
+    fn connecting_keeps_its_dialog_until_it_has_worked() {
+        let (_, id, messages) = dialogs().into_iter().find(|(n, ..)| *n == "wifi-saved").unwrap();
+        let mut app = with_dialog(id, messages);
+        let up = panels::network::Message::Up("Home".into());
+        let up = Message::Panel(panels::Message::Network(up));
+        let _ = app.update(up.clone());
+        assert!(app.has_dialog());
+        let _ = app.update(Message::Applied(1, id, Err(sys::Error::new("Out of range"))));
+        assert!(app.has_dialog());
+        assert!(simulate(&app, SIZES[0].1).find("Out of range").is_ok());
+        let _ = app.update(up);
+        let _ = app.update(Message::Applied(2, id, Ok(())));
+        assert!(!app.has_dialog());
+    }
+
+    #[test]
+    fn a_change_in_one_panel_does_not_hold_up_another() {
+        let mut app = app();
+        let _ = app.run(Id::Power, None, sys::Cmd::new("true").into(), None);
+        app.active = Id::Power;
+        assert!(!app.busy().is_empty());
+        app.active = Id::Sound;
+        assert!(app.busy().is_empty());
+    }
+
+    #[test]
+    fn checking_for_updates_says_so() {
+        use panels::updates::Message as Updates;
+
+        let mut app = app();
+        app.active = Id::Updates;
+        let send = |app: &mut App, message| {
+            let _ = app.update(Message::Panel(panels::Message::Updates(message)));
+        };
+        send(&mut app, Updates::Loaded(Vec::new(), 0));
+        send(&mut app, Updates::Check);
+        for (_, size) in SIZES {
+            assert!(simulate(&app, size).find("Checking for updates").is_ok());
+            assert!(simulate(&app, size).find("Everything is up to date").is_err());
+        }
+        send(&mut app, Updates::Checked(Ok(Vec::new())));
+        assert!(simulate(&app, SIZES[0].1).find("Everything is up to date").is_ok());
     }
 
     /// Recordings of pacman, cut where the program waited or was busy.
@@ -986,12 +1184,14 @@ mod tests {
         assert_eq!(app.active, Id::Updates);
         assert!(app.job.as_ref().unwrap().is_running());
         let _ = app.start(Id::Firewall, session("true"));
-        let receipt = app.receipt.as_ref().unwrap();
+        let receipt = app.receipts.last().unwrap();
         assert!(matches!(&receipt.state, Progress::Failed(text) if text.contains("still running")));
 
         drive(&mut app, task).await;
         assert!(!app.job.as_ref().unwrap().is_running());
-        assert!(matches!(app.receipt.as_ref().unwrap().state, Progress::Done));
+        assert!(app.receipts.iter().any(|receipt| {
+            receipt.source == Source::Job && matches!(receipt.state, Progress::Done)
+        }));
         assert!(simulate(&app, SIZES[1].1).find("tree installed").is_ok());
         let _ = app.update(Message::Job(job::Message::Close));
         assert!(app.job.is_none());
@@ -1421,6 +1621,58 @@ mod tests {
         }
     }
 
+    /// Renders panels while they are at work.
+    ///
+    ///     SHOTS=target/shots cargo test busy_shots -- --ignored
+    #[test]
+    #[ignore = "writes images"]
+    fn busy_shots() {
+        use panels::Message as P;
+        use panels::{network, services, updates};
+
+        let dir = PathBuf::from(std::env::var("SHOTS").unwrap_or("target/shots".into()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let find =
+            |wanted: &str| dialogs().into_iter().find(|(name, ..)| *name == wanted).unwrap().2;
+        let unit = || "sshd.service".to_owned();
+        let mut wifi = find("wifi-saved");
+        wifi.push(P::Network(network::Message::Up("Home".into())));
+        let mut scan = find("wifi-saved");
+        scan.truncate(1);
+        scan.push(P::Network(network::Message::Scan));
+        let mut airplane = scan.clone();
+        airplane.push(P::Network(network::Message::Wifi(false)));
+        let mut service = find("service");
+        service.push(P::Services(services::Message::Active(unit(), false)));
+        service.push(P::Services(services::Message::Enabled(unit(), false)));
+        let updates = vec![
+            P::Updates(updates::Message::Loaded(Vec::new(), 0)),
+            P::Updates(updates::Message::Check),
+        ];
+        for (shot, id, messages) in [
+            ("loading", Id::Sound, Vec::new()),
+            ("updates", Id::Updates, updates),
+            ("scan", Id::Network, scan),
+            ("switch", Id::Network, airplane),
+            ("connect", Id::Network, wifi),
+            ("service", Id::Services, service),
+        ] {
+            let mut app = with_dialog(id, messages);
+            for change in 1..=app.changes {
+                let _ = app.update(Message::Lingers(change, id));
+            }
+            for (name, size) in SIZES {
+                for renderer in ["tiny-skia", "wgpu"] {
+                    let _ = std::fs::remove_file(
+                        dir.join(format!("busy-{shot}-{name}-{renderer}.png")),
+                    );
+                }
+                let snapshot = simulate(&app, size).snapshot(&app.theme).unwrap();
+                snapshot.matches_image(dir.join(format!("busy-{shot}-{name}"))).unwrap();
+            }
+        }
+    }
+
     /// Renders the steps of a package operation from recordings.
     ///
     ///     SHOTS=target/shots cargo test job_shots -- --ignored
@@ -1432,7 +1684,8 @@ mod tests {
         let mut app = app();
         app.active = Id::Updates;
         for (stage, job) in stages() {
-            app.receipt = Some(Receipt {
+            app.tell(Receipt {
+                source: Source::Job,
                 text: job.command(),
                 state: Progress::Running,
                 undo: None,

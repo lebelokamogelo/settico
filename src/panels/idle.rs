@@ -45,9 +45,7 @@ impl Panel for State {
                 self.running = running;
                 Effect::none()
             }
-            Message::Running(on) => {
-                Effect::change(services::set_active(Scope::User, SERVICE, on))
-            }
+            Message::Running(on) => Effect::change(services::set_active(Scope::User, SERVICE, on)),
             Message::Timeout(stage, seconds) => match &self.text {
                 Some(text) => Effect::change(idle::set(text, stage, seconds)),
                 None => Effect::none(),
@@ -108,12 +106,7 @@ impl Panel for State {
                 Message::EditLock,
             )],
         );
-        ui.panel(
-            TITLE,
-            self.summary(),
-            Some(lock),
-            vec![service, ui.columns(stages, screen)],
-        )
+        ui.panel(TITLE, self.summary(), Some(lock), vec![service, ui.columns(stages, screen)])
     }
 
     fn summary(&self) -> String {

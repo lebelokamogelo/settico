@@ -78,11 +78,7 @@ impl Panel for State {
         let chosen = ui.group(
             "",
             vec![
-                ui.row(
-                    "Language",
-                    "Menus and messages",
-                    pick(&locale.language, Message::Language),
-                ),
+                ui.row("Language", "Menus and messages", pick(&locale.language, Message::Language)),
                 ui.row(
                     "Formats",
                     "Dates, numbers, currency and paper size",

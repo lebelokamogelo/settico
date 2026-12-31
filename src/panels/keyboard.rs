@@ -136,13 +136,7 @@ impl State {
                 ui.row(self.name(layout), layout.clone(), controls)
             })
             .collect();
-        rows.push(ui.link(
-            Icon::Plus,
-            Tone::Accent,
-            "Add a layout",
-            "",
-            Message::Adding,
-        ));
+        rows.push(ui.link(Icon::Plus, Tone::Accent, "Add a layout", "", Message::Adding));
         ui.group("Layouts", rows)
     }
 }

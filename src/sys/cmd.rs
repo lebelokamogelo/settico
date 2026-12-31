@@ -20,7 +20,8 @@ use super::{Error, Result};
 ///
 /// Some clients block for good when their daemon is wedged, and the panel would
 /// then wait forever. Elevated commands are exempt: they sit behind a polkit
-/// prompt for as long as the user takes to answer it.
+/// prompt for as long as the user takes to answer it. So are those that ask for
+/// permission themselves, see [`Cmd::patient`].
 const TIMEOUT: Duration = Duration::from_secs(45);
 
 const RETRY_DELAY: Duration = Duration::from_millis(400);
@@ -34,6 +35,9 @@ pub struct Cmd {
     detached: bool,
     stdin: Option<String>,
     attempts: u32,
+    limit: Option<Duration>,
+    /// An exit status besides 0 that is not a failure.
+    accepted: Option<i32>,
 }
 
 impl Cmd {
@@ -45,6 +49,8 @@ impl Cmd {
             detached: false,
             stdin: None,
             attempts: 1,
+            limit: Some(TIMEOUT),
+            accepted: None,
         }
     }
 
@@ -65,6 +71,27 @@ impl Cmd {
     /// environment, so a command must not depend on inherited variables.
     pub fn root(mut self) -> Self {
         self.elevated = true;
+        self.patient()
+    }
+
+    /// Waits for as long as the command takes.
+    ///
+    /// For tools such as systemctl and timedatectl, whose services ask for a
+    /// password on their own, and for those that bring their own time limit.
+    pub fn patient(mut self) -> Self {
+        self.limit = None;
+        self
+    }
+
+    /// Gives up after `limit` instead of the usual time.
+    pub fn limit(mut self, limit: Duration) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Takes `status` for a success, for tools that use it to say something.
+    pub fn accept(mut self, status: i32) -> Self {
+        self.accepted = Some(status);
         self
     }
 
@@ -167,16 +194,16 @@ impl Cmd {
         }
 
         let wait = child.wait_with_output();
-        let output = if self.elevated {
-            wait.await?
-        } else {
-            tokio::time::timeout(TIMEOUT, wait)
+        let output = match self.limit {
+            None => wait.await?,
+            Some(limit) => tokio::time::timeout(limit, wait)
                 .await
-                .map_err(|_| Error::new(format!("{} did not respond in time", self.program)))??
+                .map_err(|_| Error::new(format!("{} did not respond in time", self.program)))??,
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        if output.status.success() {
+        let accepted = self.accepted.is_some() && output.status.code() == self.accepted;
+        if output.status.success() || accepted {
             return Ok(stdout);
         }
         // 126 means the user dismissed the prompt. That is a decision and not a
@@ -307,6 +334,23 @@ mod tests {
         let _ = std::fs::remove_file(&flag);
         assert!(cmd.retry(2).run().await.is_ok());
         let _ = std::fs::remove_file(&flag);
+    }
+
+    #[tokio::test]
+    async fn only_patient_commands_outlast_the_limit() {
+        let slow = || Cmd::new("sleep").arg("0.3").limit(Duration::from_millis(50));
+        let error = slow().run().await.unwrap_err();
+        assert_eq!(error.to_string(), "sleep did not respond in time");
+        assert!(slow().patient().run().await.is_ok());
+        assert_eq!(Cmd::new("ufw").root().limit, None);
+    }
+
+    #[tokio::test]
+    async fn only_the_accepted_status_is_a_success() {
+        let exit = |status: &str| Cmd::new("sh").args(["-c", status]).accept(2);
+        assert_eq!(exit("exit 2").output().await.unwrap(), "");
+        assert!(exit("exit 1").run().await.is_err());
+        assert!(exit("kill -9 $$").run().await.is_err());
     }
 
     #[tokio::test]

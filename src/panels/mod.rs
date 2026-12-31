@@ -6,10 +6,44 @@
 //! panel afterwards, so panels hold what the system reports and not what they
 //! hope it will become.
 //!
-//! To add a panel, create a module with a `State` that implements [`Panel`] and
-//! list it in the `panels!` invocation below.
+//! To add a panel, create a module with a `State` that implements [`Panel`],
+//! declare it below and list it in the `panels!` invocation. The declarations
+//! are not part of the macro because rustfmt does not look for modules in one.
 
+pub mod about;
+pub mod accounts;
+pub mod animations;
+pub mod appearance;
+pub mod apps;
+pub mod bluetooth;
+pub mod displays;
+pub mod drivers;
+pub mod firewall;
+pub mod home;
+pub mod hotspot;
+pub mod idle;
+pub mod kernels;
+pub mod keyboard;
+pub mod language;
+pub mod mirrors;
+pub mod network;
+pub mod notifications;
 mod options;
+pub mod pointer;
+pub mod power;
+pub mod printers;
+pub mod scheduler;
+pub mod services;
+pub mod shortcuts;
+pub mod sound;
+pub mod storage;
+pub mod theme;
+pub mod time;
+pub mod tweaks;
+pub mod updates;
+pub mod vpn;
+pub mod wallpaper;
+pub mod windows;
 
 use std::fmt::Debug;
 use std::time::Duration;
@@ -22,6 +56,7 @@ use crate::icon::Icon;
 use crate::sys::levels::{Source, Watcher};
 use crate::sys::{self, Change, Cmd, Op, Session};
 use crate::theme::Spec;
+use crate::ui::busy::Key;
 use crate::ui::{Dialog, Element, Ui};
 
 /// What keeps a visible panel up to date. Hidden panels do no work.
@@ -86,6 +121,14 @@ impl<M> Effect<M> {
         }
     }
 
+    /// Reports what went wrong, if anything did.
+    pub fn outcome(result: sys::Result<()>) -> Self {
+        match result {
+            Ok(()) => Self::none(),
+            Err(error) => Self::request(Request::Report(error)),
+        }
+    }
+
     /// Runs a command whose arguments may have been rejected.
     pub fn checked(command: Option<Cmd>) -> Self {
         command.map_or_else(Self::rejected, Self::run)
@@ -142,6 +185,10 @@ pub trait Panel: Default {
     fn dismiss(&mut self) -> Effect<Self::Message> {
         Effect::none()
     }
+
+    /// A change of this panel has been made, or could not be. `change` is the
+    /// [`Key`] of the message that asked for it.
+    fn applied(&mut self, _change: &Key, _done: bool) {}
 
     /// Current state in a few words, shown in the sidebar.
     fn summary(&self) -> String {
@@ -263,8 +310,6 @@ impl Section {
 
 macro_rules! panels {
     ($($id:ident, $module:ident, $key:literal, $title:literal, $section:ident, $icon:ident, $terms:literal;)*) => {
-        $(pub mod $module;)*
-
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Id { $($id),* }
 
@@ -303,6 +348,13 @@ macro_rules! panels {
             }
         }
 
+        impl Message {
+            /// What names the control behind this message.
+            pub fn key(&self) -> Option<Key> {
+                match self { $(Message::$id(message) => Key::of(message)),* }
+            }
+        }
+
         #[derive(Default)]
         pub struct Panels { $(pub $module: $module::State),* }
 
@@ -335,6 +387,10 @@ macro_rules! panels {
 
             pub fn dismiss(&mut self, id: Id) -> Effect<Message> {
                 match id { $(Id::$id => self.$module.dismiss().map(Message::$id)),* }
+            }
+
+            pub fn applied(&mut self, id: Id, change: &Key, done: bool) {
+                match id { $(Id::$id => self.$module.applied(change, done)),* }
             }
 
             pub fn summary(&self, id: Id) -> String {
@@ -424,11 +480,22 @@ impl Id {
 
 /// Runs a command without a receipt, for continuous changes such as dragging a
 /// volume slider. `done` is sent when it finishes.
+///
+/// What goes wrong is not reported. When the user waits for the outcome, use
+/// [`watched`].
 pub(crate) fn quietly<M: Send + 'static>(command: Cmd, done: M) -> Task<M> {
     Task::future(async move {
         let _ = command.run().await;
         done
     })
+}
+
+/// Runs a command without a receipt and hands over how it went.
+pub(crate) fn watched<M: Send + 'static>(
+    command: Cmd,
+    done: impl Fn(sys::Result<()>) -> M + Send + 'static,
+) -> Task<M> {
+    Task::perform(async move { command.run().await }, done)
 }
 
 #[cfg(test)]

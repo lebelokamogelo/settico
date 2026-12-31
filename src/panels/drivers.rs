@@ -76,22 +76,14 @@ impl Panel for State {
                     } else {
                         ui.button("Install", Kind::Secondary, Some(Message::Install(profile)))
                     };
-                    let (tone, hint) = if driver.installed {
-                        (Tone::Accent, "In use")
-                    } else {
-                        (Tone::Mute, "")
-                    };
+                    let (tone, hint) =
+                        if driver.installed { (Tone::Accent, "In use") } else { (Tone::Mute, "") };
                     ui.icon_row(Icon::Gpu, tone, driver.profile.as_str(), hint, control)
                 })
                 .collect();
             ui.group(device, rows)
         }));
-        ui.panel(
-            "Drivers",
-            "Profiles that match your hardware",
-            None,
-            body,
-        )
+        ui.panel("Drivers", "Profiles that match your hardware", None, body)
     }
 
     fn summary(&self) -> String {

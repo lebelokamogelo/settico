@@ -55,6 +55,12 @@ fn systemctl(scope: Scope) -> Cmd {
     }
 }
 
+/// Changes a unit. systemd asks for a password if it takes one, and has its own
+/// limit for units that are slow to start or stop.
+fn control<const N: usize>(scope: Scope, args: [&str; N]) -> Cmd {
+    systemctl(scope).args(args).patient()
+}
+
 /// Merges loaded units with installed unit files. Neither listing is complete:
 /// stopped services are often not loaded, and instances have no file.
 pub async fn list(scope: Scope) -> Result<Vec<Service>> {
@@ -99,24 +105,23 @@ fn merge(units: Vec<Unit>, files: Vec<UnitFile>) -> Vec<Service> {
 }
 
 pub fn set_active(scope: Scope, unit: &str, on: bool) -> Change {
-    let set = |on: bool| systemctl(scope).args([if on { "start" } else { "stop" }, unit]);
+    let set = |on: bool| control(scope, [if on { "start" } else { "stop" }, unit]);
     Change::new(set(on)).undo(set(!on))
 }
 
 pub fn set_enabled(scope: Scope, unit: &str, on: bool) -> Change {
-    let set = |on: bool| systemctl(scope).args([if on { "enable" } else { "disable" }, unit]);
+    let set = |on: bool| control(scope, [if on { "enable" } else { "disable" }, unit]);
     Change::new(set(on)).undo(set(!on))
 }
 
 /// Enables and starts, or disables and stops, in one step.
 pub fn set_now(scope: Scope, unit: &str, on: bool) -> Change {
-    let set =
-        |on: bool| systemctl(scope).args([if on { "enable" } else { "disable" }, "--now", unit]);
+    let set = |on: bool| control(scope, [if on { "enable" } else { "disable" }, "--now", unit]);
     Change::new(set(on)).undo(set(!on))
 }
 
 pub fn restart(scope: Scope, unit: &str) -> Cmd {
-    systemctl(scope).args(["restart", unit])
+    control(scope, ["restart", unit])
 }
 
 pub fn logs(scope: Scope, unit: &str) -> Option<Cmd> {

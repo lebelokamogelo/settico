@@ -107,8 +107,7 @@ impl State {
     /// Places the selected display next to the first other one.
     fn place(&mut self, side: Side) -> Effect<Message> {
         let Some(monitor) = self.current() else { return Effect::none() };
-        let Some(anchor) =
-            self.list().iter().find(|m| m.name != monitor.name && !m.disabled)
+        let Some(anchor) = self.list().iter().find(|m| m.name != monitor.name && !m.disabled)
         else {
             return Effect::none();
         };
@@ -143,9 +142,7 @@ impl State {
             chart::Screens { screens, selected: self.selected, on_select: Message::Select };
         let mut rows = vec![screens.view(220.0)];
         if self.list().len() > 1 {
-            let place = |label, side| {
-                ui.button(label, Kind::Secondary, Some(Message::Move(side)))
-            };
+            let place = |label, side| ui.button(label, Kind::Secondary, Some(Message::Move(side)));
             rows.push(ui.row(
                 "Position",
                 "Relative to the other display",

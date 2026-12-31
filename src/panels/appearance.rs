@@ -163,12 +163,7 @@ impl Panel for State {
             return ui.panel("Appearance", "", None, vec![ui.loading()]);
         };
         let look = &data.look;
-        let mode = ui.segments(
-            [(false, "Light"), (true, "Dark")],
-            &look.dark,
-            Message::Dark,
-            true,
-        );
+        let mode = ui.segments([(false, "Light"), (true, "Dark")], &look.dark, Message::Dark, true);
         let select = |options: &Vec<String>, selected: &str, message: fn(String) -> Message| {
             ui.pick(options.clone(), Some(selected.to_owned()), message)
         };
@@ -230,10 +225,7 @@ impl Panel for State {
             "Applies to GTK. Other toolkits follow dark mode through the portal.",
             Some(mode),
             vec![ui.columns(
-                ui.stack(vec![
-                    ui.group("Style", style_rows),
-                    ui.group("Cursor", cursor_rows),
-                ]),
+                ui.stack(vec![ui.group("Style", style_rows), ui.group("Cursor", cursor_rows)]),
                 ui.group("Fonts", font_rows),
             )],
         )

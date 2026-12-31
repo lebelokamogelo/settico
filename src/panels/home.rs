@@ -9,6 +9,7 @@ use crate::icon::Icon;
 use crate::sys::levels::Source;
 use crate::sys::{self, audio, desktop, network, packages, power, probe, services, storage};
 use crate::theme::style::{self, Tone};
+use crate::ui::busy::Wait;
 use crate::ui::{Element, Throttle, Ui, chart};
 
 /// Number of samples on the clock chart, one per second.
@@ -249,9 +250,9 @@ impl State {
             Level::Speaker => audio?
                 .output()
                 .map(|d| audio::set_volume(audio::Direction::Output, &d.name, percent)),
-            Level::Microphone => audio?
-                .input()
-                .map(|d| audio::set_volume(audio::Direction::Input, &d.name, percent)),
+            Level::Microphone => {
+                audio?.input().map(|d| audio::set_volume(audio::Direction::Input, &d.name, percent))
+            }
         }
     }
 
@@ -281,10 +282,9 @@ impl State {
                 None => Effect::request(Request::Open(Id::Network)),
             },
             Tile::Bluetooth => match s.bluetooth {
-                Some(on) => Effect::change(sys::bluetooth::set_power(
-                    !on,
-                    sys::bluetooth::Block::current(),
-                )),
+                Some(on) => {
+                    Effect::change(sys::bluetooth::set_power(!on, sys::bluetooth::Block::current()))
+                }
                 None => Effect::request(Request::Open(Id::Bluetooth)),
             },
             Tile::Power => {
@@ -310,19 +310,16 @@ impl State {
                 ),
                 None => Effect::session(packages::install(&["hyprsunset"])),
             },
-            Tile::KeepAwake => {
-                Effect::change(services::set_active(
-                    services::Scope::User,
-                    "hypridle.service",
-                    !s.idle_active,
-                ))
-            }
+            Tile::KeepAwake => Effect::change(services::set_active(
+                services::Scope::User,
+                "hypridle.service",
+                !s.idle_active,
+            )),
             Tile::Scheduler => Effect::request(Request::Open(Id::Scheduler)),
             Tile::Dark => Effect::change(desktop::set_dark(&s.look, !s.look.dark)),
             Tile::Mute => match s.audio.as_ref().and_then(audio::Audio::output) {
                 Some(device) => {
-                    let set =
-                        |on| audio::set_mute(audio::Direction::Output, &device.name, on);
+                    let set = |on| audio::set_mute(audio::Direction::Output, &device.name, on);
                     Effect::change(sys::Change::new(set(!device.muted)).undo(set(device.muted)))
                 }
                 None => Effect::request(Request::Open(Id::Sound)),
@@ -359,18 +356,22 @@ impl State {
                 None => missing("Kernel default"),
             },
             Tile::Dark => on_off(s.look.dark),
-            Tile::Mute => on_off(
-                s.audio.as_ref().and_then(audio::Audio::output).is_some_and(|d| d.muted),
-            ),
+            Tile::Mute => {
+                on_off(s.audio.as_ref().and_then(audio::Audio::output).is_some_and(|d| d.muted))
+            }
         }
     }
 
     fn tile<'a>(&self, ui: Ui<'a>, tile: Tile) -> Element<'a, Message> {
         let (on, state) = self.tile_state(tile);
         let tone = if on { Tone::OnAccent } else { Tone::Dim };
-        let disc = container(ui.icon(tile.icon(), tone))
-            .center(42)
-            .style(style::disc(on, 42.0));
+        let message = Message::Press(tile);
+        let wait = ui.busy.wait(&message);
+        let mark = match wait {
+            Some(Wait::Long) => ui.spinner(tone, 18.0),
+            _ => ui.icon(tile.icon(), tone),
+        };
+        let disc = container(mark).center(42).style(style::disc(on, 42.0));
         let labels = column![
             ui.bold(tile.label()).wrapping(iced::widget::text::Wrapping::None),
             ui.small(state).wrapping(iced::widget::text::Wrapping::None),
@@ -381,7 +382,7 @@ impl State {
             .width(Fill)
             .clip(true)
             .style(style::tile)
-            .on_press(Message::Press(tile))
+            .on_press_maybe(wait.is_none().then_some(message))
             .into()
     }
 
@@ -403,34 +404,22 @@ impl State {
 
     fn processor<'a>(&self, ui: Ui<'a>, facts: &Facts) -> Element<'a, Message> {
         let max = facts.topology.max_ghz;
-        let header = row![
-            ui.caption("Average clock").width(Fill),
-            ui.small(format!("of {max:.1} GHz")),
-        ];
-        let spark = chart::Spark {
-            values: self.clock.iter().copied().collect(),
-            max,
-            span: HISTORY,
-        };
+        let header =
+            row![ui.caption("Average clock").width(Fill), ui.small(format!("of {max:.1} GHz")),];
+        let spark =
+            chart::Spark { values: self.clock.iter().copied().collect(), max, span: HISTORY };
         let load = format!("{:.0}% busy", self.load * 100.0);
         let detail = match self.sample.celsius {
             Some(celsius) => format!("{celsius:.0} °C, {load}"),
             None => load,
         };
-        let footer = row![
-            ui.heading(format!("{:.2} GHz", self.sample.ghz)).width(Fill),
-            ui.small(detail),
-        ]
-        .align_y(Center);
+        let footer =
+            row![ui.heading(format!("{:.2} GHz", self.sample.ghz)).width(Fill), ui.small(detail),]
+                .align_y(Center);
         ui.card(column![header, spark.view(ui.d(112.0)), footer].spacing(12))
     }
 
-    fn notes<'a>(
-        &self,
-        ui: Ui<'a>,
-        snapshot: &Snapshot,
-        facts: &Facts,
-    ) -> Element<'a, Message> {
+    fn notes<'a>(&self, ui: Ui<'a>, snapshot: &Snapshot, facts: &Facts) -> Element<'a, Message> {
         let mut rows = Vec::new();
         if let Some(battery) = &self.battery
             && battery.health() < 0.8
@@ -499,7 +488,15 @@ impl State {
         }
         let rows = matches
             .into_iter()
-            .map(|id| ui.link(id.icon(), Tone::Accent, id.title(), id.section().title(), Message::Open(id)))
+            .map(|id| {
+                ui.link(
+                    id.icon(),
+                    Tone::Accent,
+                    id.title(),
+                    id.section().title(),
+                    Message::Open(id),
+                )
+            })
             .collect();
         ui.group("", rows)
     }
@@ -518,9 +515,8 @@ impl State {
         let list = |section: Section, columns: usize| -> Element<'a, Message> {
             let ids: Vec<Id> = section.panels(ui.config).collect();
             let rows = ids.len().div_ceil(columns).max(1);
-            let lists = ids
-                .chunks(rows)
-                .map(|chunk| column(chunk.iter().map(|id| entry(*id))).into());
+            let lists =
+                ids.chunks(rows).map(|chunk| column(chunk.iter().map(|id| entry(*id))).into());
             column![ui.bold(section.title()), row(lists).spacing(18)].spacing(6).into()
         };
         // Sections differ a lot in length. Giving them all the same width would
@@ -630,7 +626,9 @@ impl Panel for State {
                 self.battery = battery;
                 self.ticks += 1;
                 if self.ticks.is_multiple_of(REFRESH) && self.dragging.is_none() {
-                    return Effect::task(Task::perform(snapshot(), |s| Message::Loaded(Box::new(s))));
+                    return Effect::task(Task::perform(snapshot(), |s| {
+                        Message::Loaded(Box::new(s))
+                    }));
                 }
                 Effect::none()
             }
@@ -677,9 +675,7 @@ impl Panel for State {
                     snapshot.store(level, percent);
                 }
                 match (apply, undo) {
-                    (Some(apply), Some(undo)) => {
-                        Effect::change(sys::Change::new(apply).undo(undo))
-                    }
+                    (Some(apply), Some(undo)) => Effect::change(sys::Change::new(apply).undo(undo)),
                     _ => Effect::none(),
                 }
             }
@@ -750,12 +746,9 @@ impl Panel for State {
         side.push(self.notes(ui, snapshot, facts));
 
         let body: Element<'a, Message> = if side_by_side {
-            row![
-                container(ui.stack(main)).width(Fill),
-                container(ui.stack(side)).width(404),
-            ]
-            .spacing(gap)
-            .into()
+            row![container(ui.stack(main)).width(Fill), container(ui.stack(side)).width(404),]
+                .spacing(gap)
+                .into()
         } else {
             ui.stack(main.into_iter().chain(side).collect())
         };
@@ -797,9 +790,7 @@ impl Snapshot {
 }
 
 fn sample() -> Task<Message> {
-    Task::future(async {
-        Message::Sampled(Box::new((probe::sample(), power::battery())))
-    })
+    Task::future(async { Message::Sampled(Box::new((probe::sample(), power::battery()))) })
 }
 
 /// The battery card, shared with the power panel.

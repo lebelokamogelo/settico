@@ -53,7 +53,11 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Default(index, app) => {
-                let before = self.data.as_ref().and_then(|data| data.defaults.get(index)).map_or("", String::as_str);
+                let before = self
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.defaults.get(index))
+                    .map_or("", String::as_str);
                 Effect::change(desktop::set_default_app(&ROLES[index], before, &app.id))
             }
             Message::Startup(file, on) => Effect::change(desktop::set_startup(&file, on)),

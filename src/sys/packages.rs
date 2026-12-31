@@ -43,12 +43,13 @@ pub async fn cached_updates() -> Vec<Update> {
 /// Updates on the mirrors right now. `checkupdates` syncs into a temporary
 /// database, which avoids leaving the system in a partially synced state.
 pub async fn fresh_updates() -> super::Result<Vec<Update>> {
-    let updates = match Cmd::new("checkupdates").output().await {
-        Ok(text) => parse_updates(&text),
-        // It exits with 2 and prints nothing when everything is current.
-        Err(error) if error.to_string().contains("failed (") => Vec::new(),
-        Err(error) => return Err(error),
-    };
+    /// The databases come over the network, which can be slow.
+    const LIMIT: Duration = Duration::from_secs(300);
+    /// How it says that everything is current.
+    const NOTHING: i32 = 2;
+
+    let updates = Cmd::new("checkupdates").accept(NOTHING).limit(LIMIT).output().await?;
+    let updates = parse_updates(&updates);
     record_check();
     Ok(updates)
 }
@@ -367,9 +368,9 @@ pub fn set_scheduler(current: Option<&(String, String)>, target: Option<(&str, &
     let command = |from_running: bool, to: Option<(&str, &str)>| match to {
         Some((name, mode)) => {
             let verb = if from_running { "switch" } else { "start" };
-            Cmd::new("scxctl").args([verb, "--sched", name, "--mode", mode])
+            Cmd::new("scxctl").args([verb, "--sched", name, "--mode", mode]).patient()
         }
-        None => Cmd::new("scxctl").arg("stop"),
+        None => Cmd::new("scxctl").arg("stop").patient(),
     };
     let before = current.map(|(name, mode)| (name.as_str(), mode.as_str()));
     Change::new(command(current.is_some(), target)).undo(command(target.is_some(), before))

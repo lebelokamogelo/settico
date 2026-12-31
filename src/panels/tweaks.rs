@@ -32,11 +32,7 @@ impl Panel for State {
 
     fn load(&self) -> Task<Message> {
         Task::perform(services::tweaks(), |states| {
-            Message::Loaded(Data {
-                states,
-                sysctls: services::sysctls(),
-                zram: services::zram(),
-            })
+            Message::Loaded(Data { states, sysctls: services::sysctls(), zram: services::zram() })
         })
     }
 

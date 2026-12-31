@@ -42,7 +42,8 @@ const MODIFIERS: [(&str, &str); 7] = [
 /// Spells a key for display.
 fn pretty(key: &str) -> String {
     let known = MODIFIERS.iter().find(|(name, _)| *name == key);
-    known.map_or_else(|| key.trim_start_matches("XF86").to_owned(), |(_, label)| (*label).to_owned())
+    known
+        .map_or_else(|| key.trim_start_matches("XF86").to_owned(), |(_, label)| (*label).to_owned())
 }
 
 /// Normalises what a user types, such as `super+shift+f9`, to Hyprland's form.
@@ -150,8 +151,7 @@ impl Panel for State {
         let Some(shortcuts) = &self.shortcuts else {
             return ui.panel("Shortcuts", "", None, vec![ui.loading()]);
         };
-        let search =
-            ui.search("Search shortcuts", "", |field| field, &self.query, Message::Query);
+        let search = ui.search("Search shortcuts", "", |field| field, &self.query, Message::Query);
 
         let mut mine: Vec<_> = self
             .custom
@@ -192,12 +192,7 @@ impl Panel for State {
         } else {
             ui.group("From your configuration", rows)
         };
-        ui.panel(
-            "Shortcuts",
-            self.summary(),
-            Some(search),
-            vec![ui.group("Yours", mine), listed],
-        )
+        ui.panel("Shortcuts", self.summary(), Some(search), vec![ui.group("Yours", mine), listed])
     }
 
     fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {

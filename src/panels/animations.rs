@@ -102,7 +102,11 @@ impl State {
         format!("{}, {}", duration(own.spec.speed), own.spec.bezier)
     }
 
-    fn rows<'a>(&self, ui: Ui<'a>, leaves: &[(&'static str, &'static str)]) -> Element<'a, Message> {
+    fn rows<'a>(
+        &self,
+        ui: Ui<'a>,
+        leaves: &[(&'static str, &'static str)],
+    ) -> Element<'a, Message> {
         let rows = leaves
             .iter()
             .filter(|(leaf, _)| self.find(leaf).is_some())
@@ -161,9 +165,7 @@ impl Panel for State {
                 None => Effect::none(),
             },
             Message::Curve(leaf, curve) => self.set(leaf, |spec| spec.bezier = curve),
-            Message::Style(leaf, style) => {
-                self.set(leaf, |spec| style.clone_into(&mut spec.style))
-            }
+            Message::Style(leaf, style) => self.set(leaf, |spec| style.clone_into(&mut spec.style)),
         }
     }
 
@@ -173,7 +175,13 @@ impl Panel for State {
         };
         let mut body: Vec<_> = self
             .options
-            .toggle(ui, "animations.enabled", "Animations", "Turn off to save power", Message::Option)
+            .toggle(
+                ui,
+                "animations.enabled",
+                "Animations",
+                "Turn off to save power",
+                Message::Option,
+            )
             .map(|toggle| ui.group("", vec![toggle]))
             .into_iter()
             .collect();
@@ -194,12 +202,8 @@ impl Panel for State {
         let (_, label) = LEAVES.into_iter().find(|(known, _)| *known == leaf)?;
         let spec = self.effective(leaf)?;
         let enabled = spec.enabled;
-        let mut body = column![ui.toggle(
-            "Animate",
-            "",
-            enabled,
-            Some(move |on| Message::Enabled(leaf, on))
-        )];
+        let mut body =
+            column![ui.toggle("Animate", "", enabled, Some(move |on| Message::Enabled(leaf, on)))];
         if enabled {
             let speed = match self.dragging {
                 Some((dragged, speed)) if dragged == leaf => speed,
@@ -232,8 +236,7 @@ impl Panel for State {
             Dialog::new(label).hint(self.describe(leaf)).body(body).flush().close("Done");
         // There is nothing to go back to when the user's own files say so.
         if self.stored.contains(leaf) {
-            dialog =
-                dialog.action(ui.button("Reset", Kind::Danger, Some(Message::Reset(leaf))));
+            dialog = dialog.action(ui.button("Reset", Kind::Danger, Some(Message::Reset(leaf))));
         }
         Some(dialog)
     }

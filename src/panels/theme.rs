@@ -174,17 +174,15 @@ impl State {
         controls.push(ui.button("Open theme folder", Kind::Secondary, Some(Message::OpenFolder)));
         body.push(ui.group(
             "",
-            vec![
-                ui.row(
-                    current.name.as_str(),
-                    if current.author.is_empty() {
-                        "No author".to_owned()
-                    } else {
-                        format!("By {}", current.author)
-                    },
-                    ui.actions(controls),
-                ),
-            ],
+            vec![ui.row(
+                current.name.as_str(),
+                if current.author.is_empty() {
+                    "No author".to_owned()
+                } else {
+                    format!("By {}", current.author)
+                },
+                ui.actions(controls),
+            )],
         ));
         body.push(self.follow(ui));
         body
@@ -236,13 +234,15 @@ impl State {
     fn editor<'a>(&'a self, ui: Ui<'a>, draft: &'a Spec) -> Vec<Element<'a, Message>> {
         let identity = ui.group(
             "",
-            vec![ui.cell(
-                row![
-                    ui.field("Name", &draft.name, Message::Name),
-                    ui.field("Author", &draft.author, Message::Author),
-                ]
-                .spacing(10),
-            )],
+            vec![
+                ui.cell(
+                    row![
+                        ui.field("Name", &draft.name, Message::Name),
+                        ui.field("Author", &draft.author, Message::Author),
+                    ]
+                    .spacing(10),
+                ),
+            ],
         );
 
         let mut roles = Vec::new();
@@ -251,8 +251,7 @@ impl State {
             let content = row![
                 ui.swatch(color, None),
                 column![ui.text(role.label), ui.small(role.hint)].width(Fill),
-                ui.mono(crate::theme::color::Hex(color).to_string())
-                    .style(style::ink(Tone::Mute)),
+                ui.mono(crate::theme::color::Hex(color).to_string()).style(style::ink(Tone::Mute)),
             ]
             .spacing(14)
             .align_y(Center);
@@ -282,11 +281,8 @@ impl State {
             .enumerate()
             .map(|(index, knob)| {
                 let value = (knob.get)(&draft.metrics);
-                let shown = if knob.step < 1.0 {
-                    format!("{value:.2}")
-                } else {
-                    format!("{value:.0}")
-                };
+                let shown =
+                    if knob.step < 1.0 { format!("{value:.2}") } else { format!("{value:.0}") };
                 ui.slide(
                     knob.label,
                     knob.min..=knob.max,
@@ -424,8 +420,7 @@ impl State {
             .enumerate()
             .map(|(index, tile)| {
                 let moved = |forward| set(&|config| shift(&mut config.tiles, index, forward));
-                let remove =
-                    set(&|config| config.tiles.retain(|key| key != tile.key()));
+                let remove = set(&|config| config.tiles.retain(|key| key != tile.key()));
                 ui.row(
                     tile.label(),
                     "",
@@ -454,12 +449,7 @@ impl State {
                         config.hidden.push(id.key().to_owned());
                     }
                 });
-                ui.toggle(
-                    id.title(),
-                    id.section().title(),
-                    !hidden,
-                    Some(move |_| toggled.clone()),
-                )
+                ui.toggle(id.title(), id.section().title(), !hidden, Some(move |_| toggled.clone()))
             })
             .collect();
 
@@ -510,9 +500,7 @@ impl Panel for State {
                 self.tab = tab;
                 Effect::none()
             }
-            Message::Use(config) => {
-                Effect::request(Request::Configure(config))
-            }
+            Message::Use(config) => Effect::request(Request::Configure(config)),
             Message::Configure(config) => Effect::request(Request::Configure(config)),
             Message::Edit(spec) => {
                 self.draft = Some(*spec);

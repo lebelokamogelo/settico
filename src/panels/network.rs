@@ -1,11 +1,12 @@
 use iced::Task;
 use iced::widget::{column, row, space};
 
-use super::{Effect, Panel, Watch, quietly};
+use super::{Effect, Panel, Watch, watched};
 use crate::icon::Icon;
 use crate::sys::network::{self, AccessPoint, Auth, Connection, Join, Network, Security};
 use crate::sys::{Change, Result, rfkill};
 use crate::theme::Tone;
+use crate::ui::busy::Key;
 use crate::ui::{Dialog, Element, Kind, Ui};
 
 #[derive(Default)]
@@ -21,6 +22,11 @@ pub struct State {
     identity: String,
     skip_certificate: bool,
     scanning: bool,
+    /// The dialog closes once this change has worked. Until then it stays, so
+    /// that a password can be corrected.
+    waiting: Option<Key>,
+    /// The network that is being joined for the first time.
+    joining: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,7 +35,7 @@ pub enum Message {
     Wifi(bool),
     Airplane(bool),
     Scan,
-    Scanned,
+    Scanned(Result<()>),
     Select(String),
     Password(String),
     Reveal,
@@ -53,7 +59,7 @@ impl State {
             return Effect::none();
         };
         let device = device.name.clone();
-        let password = std::mem::take(&mut self.password);
+        let password = self.password.clone();
         let auth = match security {
             Security::Psk => Auth::Psk(password),
             Security::Sae => Auth::Sae(password),
@@ -127,8 +133,7 @@ impl State {
             return dialog.hint(state).body(auto).close("Close").action(forget).action(connect);
         }
         let join = || Message::Join(ap.ssid.clone(), ap.security);
-        let button =
-            ui.button("Connect", Kind::Primary, self.can_join(ap.security).then(join));
+        let button = ui.button("Connect", Kind::Primary, self.can_join(ap.security).then(join));
         let password = ui.secret(
             "Password",
             &self.password,
@@ -144,21 +149,23 @@ impl State {
             Security::Psk | Security::Sae => {
                 dialog.hint(ap.security.label()).body(password).action(button)
             }
-            Security::Enterprise => dialog.hint(ap.security.label()).action(button).body(column![
-                ui.field("User name", &self.identity, Message::Identity),
-                password,
-                row![
-                    ui.switch(!self.skip_certificate, Some(Message::CheckCertificate)),
-                    ui.text("Check the server's certificate"),
-                ]
-                .spacing(10)
-                .align_y(iced::Center),
-                ui.small(
-                    "Without the check, a fake access point can collect your password. \
+            Security::Enterprise => dialog.hint(ap.security.label()).action(button).body(
+                column![
+                    ui.field("User name", &self.identity, Message::Identity),
+                    password,
+                    row![
+                        ui.switch(!self.skip_certificate, Some(Message::CheckCertificate)),
+                        ui.text("Check the server's certificate"),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Center),
+                    ui.small(
+                        "Without the check, a fake access point can collect your password. \
                      Turn it off only if your organisation says so."
-                ),
-            ]
-            .spacing(10)),
+                    ),
+                ]
+                .spacing(10),
+            ),
             Security::Legacy => dialog.hint(
                 "This network uses WEP, which can be broken in minutes. \
                  Connect with nmcli if you must.",
@@ -183,6 +190,9 @@ impl State {
                     .iter()
                     .map(|ap| Self::access_point(ui, ap, network.known(&ap.ssid))),
             );
+        }
+        if self.scanning && network.wifi_enabled {
+            rows.push(ui.cell(ui.waiting("Looking for networks")));
         }
         ui.group("", rows)
     }
@@ -233,6 +243,7 @@ impl Panel for State {
     }
 
     fn update(&mut self, message: Message) -> Effect<Message> {
+        let key = Key::of(&message);
         match message {
             Message::Loaded(network) => {
                 self.network = Some(*network);
@@ -247,11 +258,11 @@ impl Panel for State {
             },
             Message::Scan => {
                 self.scanning = true;
-                Effect::task(quietly(network::rescan(), Message::Scanned))
+                Effect::task(watched(network::rescan(), Message::Scanned))
             }
-            Message::Scanned => {
+            Message::Scanned(result) => {
                 self.scanning = false;
-                Effect::task(self.load())
+                Effect::outcome(result).and(self.load())
             }
             Message::Select(ssid) => {
                 self.password.clear();
@@ -280,15 +291,16 @@ impl Panel for State {
                 Effect::none()
             }
             Message::Join(ssid, security) => {
-                self.selected = None;
+                self.waiting = key;
+                self.joining = Some(ssid.clone());
                 self.join(ssid, security)
             }
             Message::Up(uuid) => {
-                self.selected = None;
+                self.waiting = key;
                 Effect::run(network::up(&uuid))
             }
             Message::Down(uuid) => {
-                self.selected = None;
+                self.waiting = key;
                 Effect::change(Change::new(network::down(&uuid)).undo(network::up(&uuid)))
             }
             Message::AskForget(uuid, name) => {
@@ -315,11 +327,12 @@ impl Panel for State {
             }
             Some(Ok(network)) => network,
         };
-        let scan = ui.button(
-            if self.scanning { "Scanning" } else { "Scan" },
-            Kind::Secondary,
-            (network.wifi_enabled && !self.scanning).then_some(Message::Scan),
-        );
+        let scan = if self.scanning {
+            ui.working("Scanning", Kind::Secondary)
+        } else {
+            let ready = network.wifi_enabled.then_some(Message::Scan);
+            ui.button("Scan", Kind::Secondary, ready)
+        };
         let airplane = ui.group(
             "",
             vec![ui.toggle(
@@ -337,11 +350,7 @@ impl Panel for State {
                 3,
                 self.wireless(ui, network),
                 2,
-                ui.stack(vec![
-                    self.details_card(ui, network),
-                    airplane,
-                    self.saved(ui, network),
-                ]),
+                ui.stack(vec![self.details_card(ui, network), airplane, self.saved(ui, network)]),
             )],
         )
     }
@@ -359,7 +368,10 @@ impl Panel for State {
         let network = self.network()?;
         let selected = self.selected.as_ref()?;
         let current = network.access_points.iter().find(|ap| ap.ssid == selected.ssid);
-        Some(self.details(ui, current.unwrap_or(selected), network.known(&selected.ssid)))
+        // Its profile exists from the start, but is not saved for good yet.
+        let joining = self.joining.as_ref() == Some(&selected.ssid);
+        let known = network.known(&selected.ssid).filter(|_| !joining);
+        Some(self.details(ui, current.unwrap_or(selected), known))
     }
 
     fn dismiss(&mut self) -> Effect<Message> {
@@ -368,6 +380,22 @@ impl Panel for State {
             self.password.clear();
         }
         Effect::none()
+    }
+
+    fn applied(&mut self, change: &Key, done: bool) {
+        if self.waiting.as_ref() != Some(change) {
+            return;
+        }
+        self.waiting = None;
+        let joined = self.joining.take();
+        if done {
+            self.selected = None;
+            self.password.clear();
+        } else if let (Some(ssid), Some(Ok(network))) = (joined, &mut self.network) {
+            // The profile has been removed again. Without this, the dialog would
+            // take the network for a saved one until the panel is read.
+            network.connections.retain(|known| !known.is_wifi() || known.name != ssid);
+        }
     }
 
     fn summary(&self) -> String {
@@ -413,6 +441,36 @@ mod tests {
         assert_eq!(state.password, "half");
         let _ = state.dismiss();
         assert!(state.password.is_empty(), "the password must not linger");
+    }
+
+    #[test]
+    fn a_wrong_password_can_be_corrected() {
+        let mut state = State::default();
+        let _ = state.update(loaded(&["a"]));
+        let _ = state.update(Message::Select("a".into()));
+        let _ = state.update(Message::Password("wrong".into()));
+        let join = Message::Join("a".into(), Security::Psk);
+        let key = Key::of(&join).unwrap();
+        let _ = state.update(join.clone());
+        // Something else in the same dialog is no answer to this.
+        state.applied(&Key::of(&Message::Autoconnect("a".into(), true)).unwrap(), true);
+        assert!(state.joining.is_some());
+        state.applied(&key, false);
+        assert!(state.selected.is_some() && state.joining.is_none());
+        assert_eq!(state.password, "wrong");
+        let _ = state.update(join);
+        state.applied(&key, true);
+        assert!(state.selected.is_none());
+        assert!(state.password.is_empty(), "the password must not linger");
+    }
+
+    #[test]
+    fn a_scan_that_fails_says_so() {
+        let mut state = State::default();
+        let _ = state.update(Message::Scan);
+        let effect = state.update(Message::Scanned(Err(crate::sys::Error::new("No radio"))));
+        assert!(!state.scanning);
+        assert!(matches!(effect.request, Some(crate::panels::Request::Report(_))));
     }
 
     #[test]

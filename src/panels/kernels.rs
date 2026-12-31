@@ -79,11 +79,7 @@ impl Panel for State {
                     blurb => format!("{blurb}, {}", kernel.available),
                 };
                 let install = Message::Install(kernel.package.clone());
-                ui.row(
-                    kernel.label(),
-                    hint,
-                    ui.button("Install", Kind::Secondary, Some(install)),
-                )
+                ui.row(kernel.label(), hint, ui.button("Install", Kind::Secondary, Some(install)))
             })
             .collect();
         ui.panel(

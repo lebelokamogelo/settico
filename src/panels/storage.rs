@@ -25,8 +25,7 @@ pub enum Message {
 fn disk<'a>(ui: Ui<'a>, disk: &'a Disk) -> Element<'a, Message> {
     let kind = if disk.rotational { "Hard disk" } else { "Solid state" };
     let name = if disk.model.is_empty() { disk.name.as_str() } else { disk.model.as_str() };
-    let mut rows =
-        vec![ui.value(name, format!("{kind}, {}", sys::bytes(disk.size)))];
+    let mut rows = vec![ui.value(name, format!("{kind}, {}", sys::bytes(disk.size)))];
     rows.extend(disk.volumes.iter().map(|volume| {
         let shown = format!(
             "{} free of {} ({})",
@@ -75,14 +74,16 @@ impl Panel for State {
             }
             Some(Ok(storage)) => storage,
         };
-        let disks = column(storage.disks.iter().map(|d| disk(ui, d)))
-            .spacing(ui.metrics().gap);
+        let disks = column(storage.disks.iter().map(|d| disk(ui, d))).spacing(ui.metrics().gap);
         let reclaim = ui.group(
             "Space you can get back",
             vec![
                 ui.row(
                     "Package cache",
-                    format!("{}. Keeps two versions for downgrades", sys::bytes(storage.package_cache)),
+                    format!(
+                        "{}. Keeps two versions for downgrades",
+                        sys::bytes(storage.package_cache)
+                    ),
                     ui.button("Clean", Kind::Secondary, Some(Message::CleanPackages)),
                 ),
                 ui.row(

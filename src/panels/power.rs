@@ -1,3 +1,4 @@
+use std::fmt::Debug;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -6,9 +7,9 @@ use iced::widget::{column, container, row};
 
 use super::{Effect, Panel, Watch, home};
 use crate::icon::Icon;
+use crate::sys::Change;
 use crate::sys::idle::{self, Stage};
 use crate::sys::power::{self, Battery, Logind, Profiles};
-use crate::sys::Change;
 use crate::ui::{Element, Ui};
 
 #[derive(Debug, Clone, Default)]
@@ -75,7 +76,7 @@ pub fn delays(current: Option<u32>) -> Vec<Delay> {
     seconds.into_iter().map(|s| Delay(Some(s))).chain([Delay(None)]).collect()
 }
 
-pub fn idle_rows<'a, M: Clone + 'a>(
+pub fn idle_rows<'a, M: Clone + Debug + 'a>(
     ui: Ui<'a>,
     text: &str,
     on_select: fn(Stage, Option<u32>) -> M,
@@ -95,9 +96,7 @@ pub fn idle_rows<'a, M: Clone + 'a>(
 fn describe(profile: &str) -> (Icon, &'static str, &'static str) {
     match profile {
         "power-saver" => (Icon::Leaf, "Power saver", "Caps clock speed for longer battery life"),
-        "performance" => {
-            (Icon::Bolt, "Performance", "Holds high clocks, with more heat and fan")
-        }
+        "performance" => (Icon::Bolt, "Performance", "Holds high clocks, with more heat and fan"),
         _ => (Icon::Gauge, "Balanced", "Full speed when something needs it"),
     }
 }
@@ -170,9 +169,7 @@ impl State {
         let Some(data) = &self.data else { return Effect::none() };
         let mut after = data.logind.clone();
         edit(&mut after);
-        Effect::change(
-            Change::new(power::set_logind(&after)).undo(power::set_logind(&data.logind)),
-        )
+        Effect::change(Change::new(power::set_logind(&after)).undo(power::set_logind(&data.logind)))
     }
 }
 
@@ -282,10 +279,9 @@ mod tests {
 
     #[test]
     fn set_logind_keeps_both_actions_together() {
-        let Op::Run(commands) = power::set_logind(&Logind {
-            lid: "ignore".into(),
-            power_key: "suspend".into(),
-        }) else {
+        let Op::Run(commands) =
+            power::set_logind(&Logind { lid: "ignore".into(), power_key: "suspend".into() })
+        else {
             panic!("expected a command")
         };
         assert_eq!(commands.len(), 1);

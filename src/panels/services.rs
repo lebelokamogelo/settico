@@ -4,8 +4,8 @@ use iced::{Center, Fill};
 
 use super::{Effect, Panel};
 use crate::icon::Icon;
-use crate::sys::services::{self, Scope, Service};
 use crate::sys::Result;
+use crate::sys::services::{self, Scope, Service};
 use crate::theme::Tone;
 use crate::ui::{Dialog, Element, Kind, Ui};
 
@@ -201,8 +201,7 @@ impl Panel for State {
             Message::Filter,
             true,
         );
-        let search =
-            ui.search("Search services", "", |field| field, &self.query, Message::Query);
+        let search = ui.search("Search services", "", |field| field, &self.query, Message::Query);
         let controls: Element<'a, Message> = if ui.content < 640.0 {
             column![search, filter].spacing(10).into()
         } else {

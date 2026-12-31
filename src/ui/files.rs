@@ -3,6 +3,7 @@
 //! A file dialog of the desktop is a window of its own, which a tiling
 //! compositor puts beside this one. This browser opens inside a [`Dialog`].
 
+use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
 use iced::widget::text::Wrapping;
@@ -179,7 +180,7 @@ impl Picker {
     }
 
     /// The dialog around the browser. `confirm` is sent once a file is chosen.
-    pub fn dialog<'a, M: Clone + 'a>(
+    pub fn dialog<'a, M: Clone + Debug + 'a>(
         &'a self,
         ui: Ui<'a>,
         title: &str,
@@ -209,21 +210,22 @@ impl Picker {
         name.contains(self.query.trim().to_lowercase().as_str())
     }
 
-    fn view<'a, M: Clone + 'a>(
+    fn view<'a, M: Clone + Debug + 'a>(
         &'a self,
         ui: Ui<'a>,
         wrap: fn(PickMessage) -> M,
         confirm: Option<M>,
     ) -> Element<'a, M> {
         let submit = match confirm {
-            Some(confirm) if self.answered() => confirm,
-            _ => wrap(PickMessage::Submit),
+            // Once is enough while it is still being worked on.
+            Some(confirm) if self.answered() => Some(confirm).filter(|c| !ui.is_busy(c)),
+            _ => Some(wrap(PickMessage::Submit)),
         };
         let search = ui
             .field("Search, or type a path", &self.query, move |query| {
                 wrap(PickMessage::Query(query))
             })
-            .on_submit(submit);
+            .on_submit_maybe(submit);
         let mut main = column![self.path(ui).map(wrap), search].spacing(10).width(Fill);
         if let Some(problem) = &self.problem {
             main = main.push(ui.small(problem.as_str()).style(style::ink(Tone::Critical)));
@@ -302,12 +304,14 @@ impl Picker {
             rows = rows.push(container(ui.small(more)).padding(10));
         }
         let content: Element<'a, PickMessage> = if count == 0 {
-            let text = match &self.entries {
-                None => "Reading".to_owned(),
-                Some(_) if self.query.trim().is_empty() => format!("No {} here", self.wanted),
-                Some(_) => "Nothing matches".to_owned(),
+            let content = match &self.entries {
+                None => ui.waiting("Reading"),
+                Some(_) if self.query.trim().is_empty() => {
+                    ui.dim(format!("No {} here", self.wanted)).into()
+                }
+                Some(_) => ui.dim("Nothing matches").into(),
             };
-            container(ui.dim(text)).center(Fill).into()
+            container(content).center(Fill).into()
         } else {
             scrollable(container(rows).padding(iced::Padding::new(4.0).right(14.0)))
                 .id(LIST)

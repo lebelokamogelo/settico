@@ -107,19 +107,12 @@ impl Panel for State {
             .zones
             .iter()
             .filter(move |zone| query.is_empty() || zone.to_lowercase().contains(&query))
-            .map(|zone| {
-                (zone.replace('_', " "), *zone == clock.zone, Message::Zone(zone.clone()))
-            });
+            .map(|zone| (zone.replace('_', " "), *zone == clock.zone, Message::Zone(zone.clone())));
         let zone = ui.group(
             format!("Time zone: {}", clock.zone.replace('_', " ")),
             vec![ui.finder(&self.query, Message::Query, zones)],
         );
-        ui.panel(
-            TITLE,
-            clock.now.as_str(),
-            None,
-            vec![ui.columns(ui.group("", rows), zone)],
-        )
+        ui.panel(TITLE, clock.now.as_str(), None, vec![ui.columns(ui.group("", rows), zone)])
     }
 
     fn dialog<'a>(&'a self, ui: Ui<'a>) -> Option<Dialog<'a, Message>> {
@@ -130,7 +123,8 @@ impl Panel for State {
         let field = ui
             .field("2026-01-31 14:30", &self.manual, Message::Manual)
             .on_submit_maybe(ready.clone());
-        let dialog = Dialog::new("Set the date and time").hint("Year, month and day, then the time");
+        let dialog =
+            Dialog::new("Set the date and time").hint("Year, month and day, then the time");
         Some(dialog.body(field).action(ui.button("Set", Kind::Primary, ready)))
     }
 
