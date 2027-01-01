@@ -46,6 +46,11 @@ pub fn well(theme: &Theme) -> container::Style {
     }
 }
 
+/// The same without an edge, for what a file picker shows.
+pub fn pit(theme: &Theme) -> container::Style {
+    surface(theme.colors().background, theme.metrics().control_radius)
+}
+
 /// Inset surface directly on the page.
 pub fn tray(theme: &Theme) -> container::Style {
     container::Style {

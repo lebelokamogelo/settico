@@ -83,6 +83,7 @@ pub fn places() -> Vec<Place> {
     places.extend(
         drives.flatten().map(|drive| place(&drive.file_name().to_string_lossy(), drive.path())),
     );
+    places.push(place("Computer", "/".into()));
     places
 }
 

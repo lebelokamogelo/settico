@@ -5,7 +5,7 @@
 
 use std::fmt::Debug;
 
-use iced::widget::{button, center, column, container, mouse_area, opaque, row, scrollable, space};
+use iced::widget::{button, center, column, container, mouse_area, opaque, row, scrollable};
 use iced::{Center, Fill, Size};
 
 use super::{Element, Kind, Ui};
@@ -16,7 +16,7 @@ use crate::theme::style::{self, Tone};
 pub const ID: &str = "dialog";
 
 const WIDTH: f32 = 480.0;
-const WIDE: f32 = 680.0;
+const WIDE: f32 = 860.0;
 /// Space kept free between a dialog and the edges of the window.
 const MARGIN: f32 = 16.0;
 const SIDE: f32 = 18.0;
@@ -91,7 +91,8 @@ impl<'a, M: Clone + Debug + 'a> Dialog<'a, M> {
         self
     }
 
-    /// For content that needs the room, such as a list of files.
+    /// For content that needs the room, such as a list of files. The hint goes
+    /// beside the buttons, which also close it.
     pub fn wide(mut self) -> Self {
         self.wide = true;
         self
@@ -126,11 +127,14 @@ pub fn view<'a, M: Clone + Debug + 'a>(
     on_close: M,
 ) -> Element<'a, M> {
     let mut heading = column![ui.heading(dialog.title)].spacing(4).width(Fill);
-    if !dialog.hint.is_empty() {
+    let mut note = None;
+    if dialog.wide {
+        note = Some(ui.small(dialog.hint));
+    } else if !dialog.hint.is_empty() {
         heading = heading.push(ui.dim(dialog.hint));
     }
     let mut header = row![heading].spacing(12);
-    if !dialog.firm {
+    if !dialog.firm && !dialog.wide {
         header = header.push(
             button(ui.sized_icon(Icon::Close, Tone::Mute, 16.0))
                 .padding(8)
@@ -155,9 +159,11 @@ pub fn view<'a, M: Clone + Debug + 'a>(
     }
     if !dialog.actions.is_empty() || dialog.close.is_some() {
         let label = dialog.close.unwrap_or("Cancel");
-        let mut controls = vec![ui.button(label, Kind::Secondary, Some(on_close.clone()))];
+        let kind = if dialog.wide { Kind::Quiet } else { Kind::Secondary };
+        let mut controls = vec![ui.button(label, kind, Some(on_close.clone()))];
         controls.extend(dialog.actions);
-        let footer = row![space().width(Fill), ui.actions(controls)].align_y(Center);
+        let note = container(row![].push(note)).width(Fill).clip(true);
+        let footer = row![note, ui.actions(controls)].spacing(12).align_y(Center);
         content = content.push(container(footer).padding([0.0, SIDE]));
     }
     let frame = container(content)

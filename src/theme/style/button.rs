@@ -63,6 +63,12 @@ pub fn ghost(theme: &Theme, status: button::Status) -> button::Style {
     solid(None, if hot(status) { c.accent } else { c.text_dim }, 8.0)
 }
 
+/// A button beside a stronger one, without a surface until it is pointed at.
+pub fn quiet(theme: &Theme, status: button::Status) -> button::Style {
+    let c = theme.colors();
+    solid(hot(status).then_some(c.raised), c.text, theme.metrics().control_radius)
+}
+
 pub fn nav(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let (c, r) = (theme.colors(), theme.metrics().control_radius);

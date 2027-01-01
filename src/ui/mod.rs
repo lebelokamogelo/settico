@@ -66,6 +66,7 @@ pub enum Kind {
     Secondary,
     Danger,
     Link,
+    Quiet,
 }
 
 impl Kind {
@@ -74,7 +75,7 @@ impl Kind {
         match self {
             // Such a button is faded while it is busy, down to the colour of the page.
             Kind::Primary => Tone::Text,
-            Kind::Secondary | Kind::Link => Tone::Accent,
+            Kind::Secondary | Kind::Link | Kind::Quiet => Tone::Accent,
             Kind::Danger => Tone::Critical,
         }
     }
@@ -632,6 +633,7 @@ impl<'a> Ui<'a> {
             Kind::Secondary => (style::secondary, [self.d(9.0), 14.0]),
             Kind::Danger => (style::danger, [self.d(9.0), 14.0]),
             Kind::Link => (style::link, [self.d(9.0), 6.0]),
+            Kind::Quiet => (style::quiet, [self.d(9.0), 14.0]),
         };
         button(content).padding(padding).style(style).on_press_maybe(on_press).into()
     }

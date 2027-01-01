@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, image, operation, row, scrollable, space};
+use iced::widget::{button, column, container, image, operation, row, scrollable};
 use iced::{Center, ContentFit, Fill, Task};
 
 use super::{Dialog, Element, Kind, Ui, Width};
@@ -18,11 +18,9 @@ use crate::sys::{self, Result, packages};
 use crate::theme::style::{self, Tone};
 
 const LIST: &str = "files";
-const LIST_HEIGHT: f32 = 300.0;
+const LIST_HEIGHT: f32 = 360.0;
 /// Rows beyond this are reached by searching.
 const LIMIT: usize = 200;
-/// Folders named in the path. Those further up are reached step by step.
-const CRUMBS: usize = 3;
 
 #[derive(Debug)]
 pub struct Picker {
@@ -190,7 +188,7 @@ impl Picker {
     ) -> Dialog<'a, M> {
         let hint = match self.selected.as_deref().and_then(Path::file_name) {
             Some(name) => name.to_string_lossy().into_owned(),
-            None => format!("Choose from your {}", self.wanted),
+            None => "Click a file to choose it".to_owned(),
         };
         let confirm = confirm.filter(|_| self.selected.is_some());
         Dialog::new(title)
@@ -222,11 +220,27 @@ impl Picker {
             _ => Some(wrap(PickMessage::Submit)),
         };
         let search = ui
-            .field("Search, or type a path", &self.query, move |query| {
+            .field("Filter this folder, or type a path", &self.query, move |query| {
                 wrap(PickMessage::Query(query))
             })
+            .padding(iced::Padding::new(ui.d(9.0)).left(36).right(12))
             .on_submit_maybe(submit);
-        let mut main = column![self.path(ui).map(wrap), search].spacing(10).width(Fill);
+        let icon = container(ui.sized_icon(Icon::Search, Tone::Mute, 16.0))
+            .padding(iced::Padding::ZERO.left(12))
+            .center_y(Fill);
+        let search = container(iced::widget::stack![search, icon]).width(Fill).max_width(340);
+        let hidden = row![
+            ui.switch(self.hidden, Some(move |on| wrap(PickMessage::Hidden(on)))),
+            ui.text("Hidden files").wrapping(Wrapping::None)
+        ]
+        .spacing(10)
+        .align_y(Center);
+        let tools: Element<'a, M> = if ui.width == Width::Narrow {
+            column![search, hidden].spacing(10).into()
+        } else {
+            row![container(search).width(Fill), hidden].spacing(12).align_y(Center).into()
+        };
+        let mut main = column![self.path(ui).map(wrap), tools].spacing(10).width(Fill);
         if let Some(problem) = &self.problem {
             main = main.push(ui.small(problem.as_str()).style(style::ink(Tone::Critical)));
         }
@@ -238,20 +252,18 @@ impl Picker {
                 .border_radius(radius);
             main = main.push(container(preview).center_x(Fill));
         }
-        main = main.push(self.list(ui).map(wrap)).push(
-            row![
-                ui.switch(self.hidden, Some(move |on| wrap(PickMessage::Hidden(on)))),
-                ui.small("Hidden files")
-            ]
-            .spacing(10)
-            .align_y(Center),
-        );
+        main = main.push(self.list(ui).map(wrap));
         let places = self.places.iter().map(|place| {
             let on = place.path == self.dir;
-            let tone = if on { Tone::Accent } else { Tone::Mute };
-            let icon = if place.label == "Home" { Icon::Home } else { Icon::Folder };
-            let label = ui.text(place.label.as_str()).wrapping(Wrapping::None);
-            button(row![ui.sized_icon(icon, tone, 18.0), label].spacing(10).align_y(Center))
+            let tone = if on { Tone::Text } else { Tone::Dim };
+            let icon = match place.label.as_str() {
+                "Home" => Icon::Home,
+                "Computer" => Icon::Disk,
+                _ => Icon::Folder,
+            };
+            let label = ui.text(place.label.as_str()).style(style::ink(tone));
+            let label = label.wrapping(Wrapping::None);
+            button(row![ui.sized_icon(icon, tone, 16.0), label].spacing(10).align_y(Center))
                 .padding([ui.d(8.0), 10.0])
                 .clip(true)
                 .style(style::entry(on))
@@ -265,29 +277,43 @@ impl Picker {
         row![places, main].spacing(16).into()
     }
 
-    /// The folder on show, with a way back to the ones above it.
+    /// The folder on show. Every folder above it is a step away.
     fn path<'a>(&self, ui: Ui<'a>) -> Element<'a, PickMessage> {
-        let home = sys::home();
-        let above: Vec<&Path> = self.dir.ancestors().collect();
-        let end = above.iter().position(|path| *path == home).unwrap_or(above.len() - 1);
-        let mut crumbs: Vec<_> = above[..=end].iter().take(CRUMBS).collect();
-        crumbs.reverse();
         let up = self.dir.parent().map(|path| PickMessage::Open(path.to_owned()));
-        let mut line =
-            row![ui.icon_button(Icon::ArrowUp, Tone::Text, up)].spacing(4).align_y(Center);
-        for (index, path) in crumbs.into_iter().enumerate() {
-            if index > 0 {
-                line = line.push(ui.sized_icon(Icon::ChevronRight, Tone::Mute, 12.0));
+        let tone = if up.is_some() { Tone::Dim } else { Tone::Mute };
+        let up = button(ui.sized_icon(Icon::ArrowUp, tone, 16.0))
+            .padding(8)
+            .style(style::ghost)
+            .on_press_maybe(up);
+
+        let mut folders: Vec<&Path> = self.dir.ancestors().collect();
+        folders.reverse();
+        let skipped = folders.len().saturating_sub(if ui.width == Width::Narrow { 2 } else { 5 });
+        let mute = |text: &'static str| ui.mono(text).style(style::ink(Tone::Mute));
+        let mut line = row![].align_y(Center);
+        for (index, path) in folders.iter().enumerate() {
+            if index > 0 && index <= skipped {
+                if index == skipped {
+                    line = line.push(mute("…"));
+                }
+                continue;
             }
-            let label = match path.file_name() {
-                _ if **path == home => "Home".to_owned(),
-                Some(name) => name.to_string_lossy().into_owned(),
-                None => "Computer".to_owned(),
-            };
-            let open = PickMessage::Open(path.to_path_buf());
-            line = line.push(ui.button(label, Kind::Link, Some(open)));
+            if index > 1 {
+                line = line.push(mute("/"));
+            }
+            let name = path.file_name().map_or("/".into(), |name| name.to_string_lossy());
+            let on = index + 1 == folders.len();
+            let label = ui.mono(name.into_owned()).wrapping(Wrapping::None);
+            let label = label.style(style::ink(if on { Tone::Text } else { Tone::Dim }));
+            line = line.push(
+                button(label)
+                    .padding([3, 6])
+                    .style(style::entry(false))
+                    .on_press(PickMessage::Open(path.to_path_buf())),
+            );
         }
-        container(line).width(Fill).clip(true).into()
+        let path = container(line).padding([ui.d(5.0), 6.0]).clip(true).style(style::pit);
+        row![up, path].spacing(8).align_y(Center).into()
     }
 
     fn list<'a>(&'a self, ui: Ui<'a>) -> Element<'a, PickMessage> {
@@ -319,13 +345,13 @@ impl Picker {
                 .width(Fill)
                 .into()
         };
-        container(content).height(LIST_HEIGHT).width(Fill).style(style::well).into()
+        container(content).height(LIST_HEIGHT).width(Fill).style(style::pit).into()
     }
 
     fn entry<'a>(&self, ui: Ui<'a>, entry: &'a Entry) -> Element<'a, PickMessage> {
         let on = self.selected.as_ref() == Some(&entry.path);
         let (icon, tone, message) = if entry.folder {
-            (Icon::Folder, Tone::Accent, PickMessage::Open(entry.path.clone()))
+            (Icon::Folder, Tone::Mute, PickMessage::Open(entry.path.clone()))
         } else if desktop::is_image(&entry.path) {
             (Icon::Image, Tone::Mute, PickMessage::Select(entry.path.clone()))
         } else {
@@ -333,23 +359,18 @@ impl Picker {
         };
         let name = ui.text(entry.name.as_str()).wrapping(Wrapping::None);
         let mut line =
-            row![ui.sized_icon(icon, tone, 18.0), container(name).width(Fill).clip(true),]
+            row![ui.sized_icon(icon, tone, 16.0), container(name).width(Fill).clip(true),]
                 .spacing(12)
                 .align_y(Center);
-        if !entry.folder && ui.width != Width::Narrow {
-            let size = sys::bytes(entry.size);
-            let about = match entry.modified {
-                Some(modified) => format!("{size}, {}", packages::ago(modified)),
-                None => size,
-            };
-            line = line.push(ui.small(about).wrapping(Wrapping::None));
+        if ui.width != Width::Narrow {
+            let size = if entry.folder { String::new() } else { sys::bytes(entry.size) };
+            let modified = entry.modified.map(packages::ago).unwrap_or_default();
+            for (about, width) in [(size, 80), (modified, 110)] {
+                let about = ui.small(about).wrapping(Wrapping::None);
+                line = line.push(container(about).width(width).align_right(width));
+            }
         }
-        let mark: Element<'a, PickMessage> = if on {
-            ui.sized_icon(Icon::Check, Tone::Accent, 16.0)
-        } else {
-            space().width(0).into()
-        };
-        button(line.push(mark))
+        button(line)
             .padding([ui.d(8.0), 10.0])
             .width(Fill)
             .style(style::entry(on))

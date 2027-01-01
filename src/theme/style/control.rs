@@ -95,7 +95,8 @@ fn input(theme: &Theme, status: text_input::Status, background: Color) -> text_i
     text_input::Style {
         background: background.into(),
         border: match theme.metrics().control_radius {
-            radius if focused => Border { color: c.accent, width: 2.0, radius: radius.into() },
+            // Only a little clearer than at rest: the cursor says the rest.
+            radius if focused => Border { color: c.text_mute, width: 1.0, radius: radius.into() },
             radius => outline(theme, radius),
         },
         icon: c.text_mute,
