@@ -1,4 +1,4 @@
-# Square corners, tight rows and a monospaced interface.
+# Square corners and the colours of a console.
 name = "Terminal"
 author = "Settico"
 base = "cachyos-dark"
@@ -19,14 +19,7 @@ accent = "#82dccc"
 on_accent = "#06251f"
 live = "#01ccff"
 
-[fonts]
-ui = "Adwaita Mono"
-
 [metrics]
 card_radius = 0
 control_radius = 0
 card_border = 1
-density = 0.82
-gap = 14
-content_padding = 24
-text_size = 13

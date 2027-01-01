@@ -23,12 +23,12 @@ critical = "#ff8080"
 card_radius = 16
 control_radius = 12
 card_border = 0
-density = 1.0
-gap = 22
+density = 0.95
+gap = 20
 content_padding = 36
 rail_width = 84
-sidebar_width = 284
-text_size = 14
+sidebar_width = 264
+text_size = 13
 icon_size = 20
 icon_stroke = 1.75
 

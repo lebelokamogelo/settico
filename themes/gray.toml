@@ -1,0 +1,28 @@
+name = "Gray"
+author = "Settico"
+
+[colors]
+background = "#111113"
+rail = "#0b0b0c"
+sidebar = "#0e0e10"
+card = "#161618"
+raised = "#232327"
+track = "#2f2f34"
+knob = "#d5d5da"
+line = "#ffffff14"
+text = "#ededef"
+text_dim = "#a5a5ad"
+text_mute = "#90909a"
+accent = "#6cb4ee"
+on_accent = "#06121c"
+live = "#58c49c"
+warning = "#e0b15c"
+critical = "#f27878"
+
+[metrics]
+card_radius = 12
+control_radius = 8
+card_border = 1
+
+[layout]
+quiet = true

@@ -74,6 +74,11 @@ impl Theme {
         &self.0.spec.metrics
     }
 
+    /// Whether the accent is kept for links, sliders and switches.
+    pub fn quiet(&self) -> bool {
+        self.0.spec.quiet
+    }
+
     pub fn icon(&self, icon: Icon) -> svg::Handle {
         self.0
             .icons
@@ -125,7 +130,7 @@ fn intern(name: &str) -> &'static str {
 impl Base for Theme {
     fn default(preference: Mode) -> Self {
         let library = Library::load(std::path::Path::new(""));
-        let id = if preference == Mode::Light { "cachyos-light" } else { library::DEFAULT };
+        let id = if preference == Mode::Light { library::DEFAULT_LIGHT } else { library::DEFAULT };
         Theme::new(library.get_or_default(id).clone())
     }
 

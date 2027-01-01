@@ -35,8 +35,8 @@ impl Default for Config {
         Self {
             theme: crate::theme::library::DEFAULT.to_owned(),
             follow_desktop: false,
-            light_theme: "cachyos-light".to_owned(),
-            dark_theme: "cachyos-dark".to_owned(),
+            light_theme: crate::theme::library::DEFAULT_LIGHT.to_owned(),
+            dark_theme: crate::theme::library::DEFAULT.to_owned(),
             start: "home".to_owned(),
             sections: owned(&["home", "connect", "devices", "desktop", "cachyos", "system"]),
             hidden: Vec::new(),
@@ -100,7 +100,7 @@ mod tests {
         let mut config = Config { theme: "glass".into(), ..Config::default() };
         assert_eq!(config.active_theme(false), "glass");
         config.follow_desktop = true;
-        assert_eq!(config.active_theme(false), "cachyos-light");
-        assert_eq!(config.active_theme(true), "cachyos-dark");
+        assert_eq!(config.active_theme(false), "gray-light");
+        assert_eq!(config.active_theme(true), "gray");
     }
 }

@@ -10,9 +10,9 @@ It shows the command behind each change, and most changes can be undone.<br>
 Every colour, font and corner can be themed.
 
 ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white)
-![iced 0.14](https://img.shields.io/badge/UI-iced%200.14-01ccff)
-![Wayland](https://img.shields.io/badge/Wayland-native-182545)
-![Licence: MIT](https://img.shields.io/badge/licence-MIT-82dccc)
+![iced 0.14](https://img.shields.io/badge/UI-iced%200.14-8b8b94)
+![Wayland](https://img.shields.io/badge/Wayland-native-3a3a40)
+![Licence: MIT](https://img.shields.io/badge/licence-MIT-5f5f66)
 
 [Features](#features) · [Install](#install) · [Themes](#themes) · [How it works](#how-it-works) · [Documentation](#documentation)
 
@@ -172,16 +172,17 @@ program, and a panel whose tool is missing says so.
 
 <table>
 <tr>
-<td width="33%"><img src="assets/screenshots/theme-light.png" alt="CachyOS Light theme"></td>
-<td width="33%"><img src="assets/screenshots/theme-terminal.png" alt="Terminal theme"></td>
-<td width="33%"><img src="assets/screenshots/theme-high-contrast.png" alt="High Contrast theme"></td>
+<td width="50%"><img src="assets/screenshots/theme-light.png" alt="Gray Light theme"></td>
+<td width="50%"><img src="assets/screenshots/theme-terminal.png" alt="Terminal theme"></td>
 </tr>
 <tr>
-<td align="center">CachyOS Light</td>
+<td align="center">Gray Light</td>
 <td align="center">Terminal</td>
-<td align="center">High Contrast</td>
 </tr>
 </table>
+
+Gray is the default, in dark and light. CachyOS Dark and Light, Glass
+and Terminal come with it.
 
 A theme is one TOML file. It names a base and lists what is different:
 

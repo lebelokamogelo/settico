@@ -8,12 +8,12 @@ who keep their configuration under version control.
 `~/.config/settico/config.toml`
 
 ```toml
-theme = "cachyos-dark"
+theme = "gray"
 
 # Switch between two themes along with the desktop.
 follow_desktop = false
-light_theme = "cachyos-light"
-dark_theme = "cachyos-dark"
+light_theme = "gray-light"
+dark_theme = "gray"
 
 # Panel shown at launch.
 start = "home"

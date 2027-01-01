@@ -59,8 +59,8 @@ when everything passes, which makes the check usable in continuous integration.
 | `author` | Shown below the name. |
 | `base` | Id of the theme to inherit from. Defaults to `cachyos-dark`. |
 
-A base can have a base of its own. Built-in ids are `cachyos-dark`,
-`cachyos-light`, `glass`, `high-contrast` and `terminal`.
+A base can have a base of its own. Built-in ids are `gray`,
+`gray-light`, `cachyos-dark`, `cachyos-light`, `glass` and `terminal`.
 
 ## `[colors]`
 
@@ -127,6 +127,7 @@ bold faces uses the closest one it has.
 | Key | Meaning |
 | --- | --- |
 | `rail_labels` | Labels below the icons in the rail. `true` or `false` |
+| `quiet` | Keeps the accent for links, sliders and switches, and draws a thin line around controls. `true` or `false` |
 
 ## `[icons]`
 

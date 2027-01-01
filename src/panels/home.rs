@@ -398,7 +398,11 @@ impl State {
             _ => ui.icon(tile.icon(), tone),
         };
         let compact = ui.content < 460.0;
-        let diameter = if compact { 32.0 } else { 42.0 };
+        let diameter = match (compact, ui.theme.quiet()) {
+            (true, _) => 32.0,
+            (false, true) => 36.0,
+            (false, false) => 42.0,
+        };
         let disc = container(mark).center(diameter).style(style::disc(on, diameter));
         let available = self.snapshot.as_ref().is_some_and(|s| match tile {
             Tile::Firewall => s.firewall.is_some(),
@@ -894,11 +898,9 @@ fn sample() -> Task<Message> {
 }
 
 fn open_card<'a>(ui: Ui<'a>, id: Id, body: Element<'a, Message>) -> Element<'a, Message> {
-    let link = row![
-        ui.small(id.title()).width(Fill),
-        ui.sized_icon(Icon::ChevronRight, Tone::Accent, 16.0)
-    ]
-    .align_y(Center);
+    let link =
+        row![ui.small(id.title()).width(Fill), ui.sized_icon(Icon::ChevronRight, Tone::Mute, 16.0)]
+            .align_y(Center);
     button(column![body, link].spacing(12))
         .width(Fill)
         .padding(18)

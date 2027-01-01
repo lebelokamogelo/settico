@@ -5,6 +5,8 @@ use iced::{Border, Color, Shadow, Vector, border};
 use crate::theme::Theme;
 use crate::theme::color::fade;
 
+use super::surface::outline;
+
 pub fn toggle(theme: &Theme, status: toggler::Status) -> toggler::Style {
     let c = theme.colors();
     let (on, alpha) = match status {
@@ -28,17 +30,17 @@ pub fn toggle(theme: &Theme, status: toggler::Status) -> toggler::Style {
 
 pub fn slide(theme: &Theme, status: slider::Status) -> slider::Style {
     let c = theme.colors();
-    let radius = if status == slider::Status::Dragged { 13.0 } else { 12.0 };
+    let radius = if status == slider::Status::Dragged { 10.0 } else { 9.0 };
     slider::Style {
         rail: slider::Rail {
             backgrounds: (c.accent.into(), c.track.into()),
-            width: 6.0,
+            width: 4.0,
             border: border::rounded(3),
         },
         handle: slider::Handle {
             shape: slider::HandleShape::Circle { radius },
             background: c.accent.into(),
-            border_width: 4.0,
+            border_width: 3.0,
             border_color: Color { a: 1.0, ..c.card },
         },
     }
@@ -55,7 +57,7 @@ pub fn pick(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
         placeholder_color: c.text_mute,
         handle_color: c.text_mute,
         background: background.into(),
-        border: border::rounded(theme.metrics().control_radius * 0.85),
+        border: outline(theme, theme.metrics().control_radius * 0.85),
     }
 }
 
@@ -92,10 +94,9 @@ fn input(theme: &Theme, status: text_input::Status, background: Color) -> text_i
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
         background: background.into(),
-        border: Border {
-            color: if focused { c.accent } else { Color::TRANSPARENT },
-            width: if focused { 2.0 } else { 0.0 },
-            radius: theme.metrics().control_radius.into(),
+        border: match theme.metrics().control_radius {
+            radius if focused => Border { color: c.accent, width: 2.0, radius: radius.into() },
+            radius => outline(theme, radius),
         },
         icon: c.text_mute,
         placeholder: c.text_mute,

@@ -11,9 +11,12 @@ use crate::theme::Theme;
 use crate::theme::color::fade;
 use crate::theme::style::{self, Tone};
 
+/// How thick a bar is that a panel or a dialog is about.
+const GAUGE: f32 = 12.0;
+
 /// A thin horizontal bar.
 pub fn bar<'a, M: 'a>(fraction: f32, tone: Tone) -> Element<'a, M> {
-    filled(fraction, tone, 8.0)
+    filled(fraction, tone, 6.0)
 }
 
 /// A bar that underlines a row of a list.
@@ -82,7 +85,7 @@ impl<M> canvas::Program<M, Theme> for Spinner {
     ) -> Vec<Geometry> {
         /// Seconds for a full turn.
         const TURN: f32 = 0.9;
-        let color = self.tone.color(theme);
+        let color = self.tone.mark(theme);
         let mut frame = Frame::new(renderer, bounds.size());
         let width = (bounds.width / 8.0).max(1.5);
         let radius = (bounds.width.min(bounds.height) - width) / 2.0;
@@ -187,7 +190,7 @@ pub struct Gauge {
 
 impl Gauge {
     pub fn view<'a, M: 'a>(self) -> Element<'a, M> {
-        Canvas::new(self).width(Fill).height(54).into()
+        Canvas::new(self).width(Fill).height(GAUGE).into()
     }
 }
 
@@ -214,7 +217,7 @@ impl<M> canvas::Program<M, Theme> for Gauge {
         if worn {
             // Diagonals are cut to the region by hand. The two renderers disagree
             // on the origin of a clipped frame.
-            let stroke = Stroke::default().with_color(c.track).with_width(1.6);
+            let stroke = Stroke::default().with_color(c.track).with_width(1.5);
             let mut x = full - height;
             while x < width {
                 let from = (full - x).max(0.0);
@@ -228,7 +231,7 @@ impl<M> canvas::Program<M, Theme> for Gauge {
                         stroke,
                     );
                 }
-                x += 9.0;
+                x += 6.0;
             }
             // Strokes cannot be clipped to a rounded shape, so the corners are
             // painted over with the colour behind the gauge.
@@ -277,7 +280,7 @@ pub struct Parts {
 
 impl Parts {
     pub fn view<'a, M: 'a>(self) -> Element<'a, M> {
-        Canvas::new(self).width(Fill).height(54).into()
+        Canvas::new(self).width(Fill).height(GAUGE).into()
     }
 }
 

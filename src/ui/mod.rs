@@ -33,6 +33,9 @@ pub use dialog::Dialog;
 use busy::Wait;
 use chart::Spinner;
 
+/// How much larger than text a figure is.
+const FIGURE: f32 = 21.0;
+
 pub type Element<'a, M> = iced::Element<'a, M, Theme>;
 pub type Text<'a> = iced::widget::Text<'a, Theme>;
 
@@ -137,13 +140,13 @@ impl<'a> Ui<'a> {
 
     /// A reading meant to be seen from a distance, such as the battery level.
     pub fn figure<'b>(self, content: impl IntoFragment<'b>) -> Text<'b> {
-        self.styled(content, 30.0, Weight::Bold)
+        self.styled(content, FIGURE, Weight::Semibold)
     }
 
     /// A large percentage. The sign is set smaller and raised to the baseline of
     /// the number, as text boxes of different sizes align by their edges.
     pub fn percentage<M: 'a>(self, value: f32) -> Element<'a, M> {
-        let raise = Padding::ZERO.bottom(self.size(30.0) * 0.2);
+        let raise = Padding::ZERO.bottom(self.size(FIGURE) * 0.2);
         row![self.figure(format!("{value:.0}")), container(self.heading("%")).padding(raise)]
             .spacing(1)
             .align_y(iced::Bottom)
@@ -196,12 +199,12 @@ impl<'a> Ui<'a> {
         action: Option<Element<'a, M>>,
         body: Vec<Element<'a, M>>,
     ) -> Element<'a, M> {
-        let grow = if self.width == Width::Narrow { 10.0 } else { 14.0 };
+        let grow = if self.width == Width::Narrow { 6.0 } else { 8.0 };
         let subtitle = subtitle.into_fragment();
         // Covers changes without a control to show them on, such as those whose
         // dialog has closed.
         let mark = self.busy.lingers().then(|| self.spinner(Tone::Accent, 18.0));
-        let title = row![self.styled(title, grow, Weight::Bold)].push(mark);
+        let title = row![self.styled(title, grow, Weight::Semibold)].push(mark);
         let mut heading = column![title.spacing(14).align_y(Center)].spacing(4).width(Fill);
         if !subtitle.is_empty() {
             heading = heading.push(self.dim(subtitle));

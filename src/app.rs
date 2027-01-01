@@ -735,7 +735,7 @@ impl App {
                 content = content.push(
                     ui.strong(section.title())
                         .size(ui.metrics().text_size - 3.0)
-                        .style(style::ink(tone))
+                        .style(style::rail_label(on))
                         .wrapping(Wrapping::None),
                 );
             }
@@ -744,13 +744,7 @@ impl App {
                 .style(style::rail_item(on))
                 .on_press(Message::OpenSection(section))
                 .width(Fill);
-            if narrow {
-                return item.height(54).into();
-            }
-            // A bar at the edge of the rail marks the open section. The space it
-            // takes is there for every item, so that nothing moves.
-            let mark = container(space()).width(3).height(22).style(style::rail_mark(on));
-            row![mark, item.height(ui.d(58.0)), space().width(3)].spacing(5).align_y(Center).into()
+            item.height(if narrow { 54.0 } else { ui.d(58.0) }).into()
         });
         if narrow {
             container(row(items).spacing(2)).padding([6, 8]).style(style::rail).width(Fill).into()
@@ -761,7 +755,7 @@ impl App {
                 rail = rail.push(space().height(Fill)).push(system);
             }
             container(rail)
-                .padding([14, 2])
+                .padding([14, 10])
                 .style(style::rail)
                 .width(ui.metrics().rail_width)
                 .height(Fill)
@@ -1719,6 +1713,59 @@ mod tests {
                 }
                 let snapshot = simulate(&app, size).snapshot(&app.theme).unwrap();
                 snapshot.matches_image(dir.join(format!("dialog-{dialog}-{name}"))).unwrap();
+            }
+        }
+    }
+
+    /// Renders panels as they look on this computer. Reads it, and changes nothing.
+    ///
+    ///     SHOTS=target/shots PANELS=home,power cargo test panel_shots -- --ignored
+    #[test]
+    #[ignore = "writes images"]
+    fn panel_shots() {
+        let dir = PathBuf::from(std::env::var("SHOTS").unwrap_or("target/shots".into()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wanted = std::env::var("PANELS").ok();
+        let wanted =
+            |id: &Id| wanted.as_ref().is_none_or(|w| w.split(',').any(|key| key == id.key()));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _context = runtime.enter();
+        let mut app = app();
+        if let Ok(theme) = std::env::var("THEME") {
+            app.theme = Theme::new(app.library.get(&theme).unwrap().clone());
+        }
+        let save = |app: &App, shot: &str| {
+            for (name, size) in SIZES {
+                for renderer in ["tiny-skia", "wgpu"] {
+                    let _ = std::fs::remove_file(dir.join(format!("{shot}-{name}-{renderer}.png")));
+                }
+                let snapshot = simulate(app, size).snapshot(&app.theme).unwrap();
+                snapshot.matches_image(dir.join(format!("{shot}-{name}"))).unwrap();
+            }
+        };
+        let finish = |app: &mut App, task| {
+            runtime.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(8), drive(app, task)).await;
+            });
+        };
+        for id in Id::ALL.iter().copied().filter(wanted) {
+            app.active = id;
+            let load = app.load_section(id);
+            finish(&mut app, load);
+            // Graphs need some readings.
+            if matches!(id, Id::Home | Id::Scheduler) {
+                for _ in 0..40 {
+                    let read = app.update(Message::Refresh(id));
+                    finish(&mut app, read);
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+            save(&app, id.key());
+            if id == Id::Theme {
+                let spec = Box::new(app.theme.spec().clone());
+                let edit = panels::Message::Theme(panels::theme::Message::Edit(spec));
+                let _ = app.update(Message::Panel(edit));
+                save(&app, "theme-editor");
             }
         }
     }

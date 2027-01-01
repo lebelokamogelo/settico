@@ -11,15 +11,21 @@ use super::spec::{File, Spec};
 use crate::sys::{Error, Result, config_dir};
 
 const BUILT_IN: &[(&str, &str)] = &[
+    ("gray", include_str!("../../themes/gray.toml")),
+    ("gray-light", include_str!("../../themes/gray-light.toml")),
     ("cachyos-dark", include_str!("../../themes/cachyos-dark.toml")),
     ("cachyos-light", include_str!("../../themes/cachyos-light.toml")),
     ("glass", include_str!("../../themes/glass.toml")),
-    ("high-contrast", include_str!("../../themes/high-contrast.toml")),
     ("terminal", include_str!("../../themes/terminal.toml")),
 ];
 
-/// The root of the inheritance tree, and the fallback when a theme goes missing.
-pub const DEFAULT: &str = "cachyos-dark";
+/// What a new user sees, and the fallback when a theme goes missing.
+pub const DEFAULT: &str = "gray";
+pub const DEFAULT_LIGHT: &str = "gray-light";
+
+/// The root of the inheritance tree. Themes that name no base build on it, so
+/// it stays what it was when they were written.
+const ROOT: &str = "cachyos-dark";
 
 struct Source {
     file: File,
@@ -100,7 +106,7 @@ impl Library {
 
     /// Writes `spec` as a user theme and returns its path.
     pub fn save(&self, dir: &Path, spec: &Spec) -> Result<PathBuf> {
-        let base = self.get_or_default(spec.base.as_deref().unwrap_or(DEFAULT));
+        let base = self.get_or_default(spec.base.as_deref().unwrap_or(ROOT));
         let text = toml::to_string(&spec.to_file(base))
             .map_err(|e| Error::new(format!("Could not encode theme: {e}")))?;
         let path = spec.path.clone().unwrap_or_else(|| dir.join(format!("{}.toml", spec.id)));
@@ -112,7 +118,7 @@ impl Library {
     pub fn check(&self, path: &Path) -> Result<Spec> {
         let text = std::fs::read_to_string(path)?;
         let file: File = toml::from_str(&text).map_err(|e| Error::new(describe(&e)))?;
-        let base = file.base.as_deref().unwrap_or(DEFAULT);
+        let base = file.base.as_deref().unwrap_or(ROOT);
         let base = self
             .get(base)
             .ok_or_else(|| Error::new(format!("base theme \"{base}\" does not exist")))?;
@@ -187,8 +193,8 @@ fn resolve(
     visiting.push(id.to_owned());
     let base = match source.file.base.as_deref() {
         Some(base) => resolve(base, sources, visiting)?,
-        None if id == DEFAULT => Spec::default(),
-        None => resolve(DEFAULT, sources, visiting)?,
+        None if id == ROOT => Spec::default(),
+        None => resolve(ROOT, sources, visiting)?,
     };
     Ok(base.extend(id, &source.file, source.path.clone()))
 }
@@ -197,6 +203,7 @@ fn resolve(
 mod tests {
     use super::*;
     use crate::theme::color::{Hex, READABLE};
+    use crate::theme::spec::Metrics;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("settico-{name}-{}", std::process::id()));
@@ -216,6 +223,35 @@ mod tests {
                 assert!(ratio >= READABLE, "{}: {label} is {ratio:.1}", spec.id);
             }
         }
+    }
+
+    #[test]
+    fn switching_between_built_in_themes_moves_and_resizes_nothing() {
+        let library = Library::load(Path::new("/nonexistent"));
+        let first = &library.themes[0];
+        for spec in &library.themes {
+            // Corners and borders are part of a look, and take no space.
+            let metrics = Metrics {
+                card_radius: first.metrics.card_radius,
+                control_radius: first.metrics.control_radius,
+                card_border: first.metrics.card_border,
+                ..spec.metrics
+            };
+            assert_eq!(metrics, first.metrics, "{}", spec.id);
+            assert_eq!(spec.fonts, first.fonts, "{}", spec.id);
+            assert_eq!(spec.rail_labels, first.rail_labels, "{}", spec.id);
+        }
+    }
+
+    #[test]
+    fn themes_without_a_base_keep_the_look_they_were_written_for() {
+        let dir = scratch("root");
+        std::fs::write(dir.join("plain.toml"), "name = \"Plain\"\n").unwrap();
+        let library = Library::load(&dir);
+        let (plain, root) = (library.get("plain").unwrap(), library.get(ROOT).unwrap());
+        assert_eq!((plain.colors, plain.metrics), (root.colors, root.metrics));
+        assert!(!plain.quiet);
+        assert!(library.get(DEFAULT).unwrap().quiet && library.get(DEFAULT_LIGHT).unwrap().quiet);
     }
 
     #[test]

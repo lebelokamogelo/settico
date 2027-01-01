@@ -4,6 +4,8 @@ use iced::{Background, Border, Color, border};
 use crate::theme::Theme;
 use crate::theme::color::fade;
 
+use super::surface::outline;
+
 fn solid(background: Option<Color>, text_color: Color, radius: f32) -> button::Style {
     button::Style {
         background: background.map(Background::Color),
@@ -19,20 +21,25 @@ fn hot(status: button::Status) -> bool {
 
 pub fn primary(theme: &Theme, status: button::Status) -> button::Style {
     let (c, r) = (theme.colors(), theme.metrics().control_radius);
+    let (fill, ink) = match theme.quiet() {
+        true => (c.text, Color { a: 1.0, ..c.background }),
+        false => (c.accent, c.on_accent),
+    };
     match status {
-        button::Status::Disabled => solid(Some(fade(c.accent, 0.35)), fade(c.on_accent, 0.7), r),
-        status => solid(Some(fade(c.accent, if hot(status) { 0.88 } else { 1.0 })), c.on_accent, r),
+        button::Status::Disabled => solid(Some(fade(fill, 0.35)), fade(ink, 0.7), r),
+        status => solid(Some(fade(fill, if hot(status) { 0.88 } else { 1.0 })), ink, r),
     }
 }
 
 pub fn secondary(theme: &Theme, status: button::Status) -> button::Style {
     let (c, r) = (theme.colors(), theme.metrics().control_radius * 0.85);
-    match status {
+    let style = match status {
         button::Status::Disabled => solid(Some(fade(c.raised, 0.4)), fade(c.text, 0.4), r),
         status if hot(status) => solid(Some(c.track), c.text, r),
         // Has to stand out on a card and on the bare page alike.
         _ => solid(Some(c.raised), c.text, r),
-    }
+    };
+    button::Style { border: outline(theme, r), ..style }
 }
 
 pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
@@ -67,10 +74,7 @@ pub fn nav(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn rail_item(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let (c, r) = (theme.colors(), theme.metrics().control_radius);
-        match on {
-            true => solid(None, c.accent, r),
-            false => solid(None, if hot(status) { c.text } else { c.text_mute }, r),
-        }
+        solid(None, if on || hot(status) { c.text } else { c.text_mute }, r)
     }
 }
 

@@ -47,6 +47,7 @@ pub enum Message {
     Color(ColorMessage),
     Knob(usize, f32),
     RailLabels(bool),
+    Quiet(bool),
     Name(String),
     Author(String),
     UiFont(Font),
@@ -300,6 +301,12 @@ impl State {
             draft.rail_labels,
             Some(Message::RailLabels),
         ));
+        shape.push(ui.toggle(
+            "Quiet controls",
+            "Keeps the accent for links, sliders and switches",
+            draft.quiet,
+            Some(Message::Quiet),
+        ));
 
         let choices = |families: &[String]| -> Vec<Font> {
             std::iter::once(Font(None))
@@ -524,6 +531,7 @@ impl Panel for State {
                 self.change(|draft| (KNOBS[index].set)(&mut draft.metrics, value))
             }
             Message::RailLabels(on) => self.change(|draft| draft.rail_labels = on),
+            Message::Quiet(on) => self.change(|draft| draft.quiet = on),
             Message::Name(name) => self.change(|draft| draft.name = name),
             Message::Author(author) => self.change(|draft| draft.author = author),
             Message::UiFont(font) => self.change(|draft| draft.fonts.ui = font.0),

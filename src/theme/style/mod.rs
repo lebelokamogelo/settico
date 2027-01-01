@@ -45,12 +45,30 @@ impl Tone {
             Tone::Critical => c.critical,
         }
     }
+
+    /// The colour of an icon. Quiet themes light it up instead of colouring it.
+    pub fn mark(self, theme: &Theme) -> Color {
+        match self {
+            Tone::Accent | Tone::OnAccent | Tone::Live if theme.quiet() => theme.colors().text,
+            // Thin lines need more light than text to be seen as well.
+            Tone::Mute if theme.quiet() => theme.colors().text_dim,
+            _ => self.color(theme),
+        }
+    }
 }
 
 pub fn ink(tone: Tone) -> impl Fn(&Theme) -> text::Style {
     move |theme| text::Style { color: Some(tone.color(theme)) }
 }
 
+/// The name below an icon in the rail.
+pub fn rail_label(on: bool) -> impl Fn(&Theme) -> text::Style {
+    move |theme| {
+        let tone = if on { Tone::Accent } else { Tone::Mute };
+        text::Style { color: Some(tone.mark(theme)) }
+    }
+}
+
 pub fn icon(tone: Tone) -> impl Fn(&Theme, svg::Status) -> svg::Style {
-    move |theme, _| svg::Style { color: Some(tone.color(theme)) }
+    move |theme, _| svg::Style { color: Some(tone.mark(theme)) }
 }

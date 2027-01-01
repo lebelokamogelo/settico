@@ -12,19 +12,18 @@ fn surface(color: Color, radius: f32) -> container::Style {
     }
 }
 
+/// The edge of a control: a thin line in quiet themes.
+pub(super) fn outline(theme: &Theme, radius: f32) -> Border {
+    let width = if theme.quiet() { 1.0 } else { 0.0 };
+    Border { color: theme.colors().line, width, radius: radius.into() }
+}
+
 pub fn content(theme: &Theme) -> container::Style {
     surface(theme.colors().background, 0.0)
 }
 
 pub fn rail(theme: &Theme) -> container::Style {
     surface(theme.colors().rail, 0.0)
-}
-
-/// The line beside the open section in the rail.
-pub fn rail_mark(on: bool) -> impl Fn(&Theme) -> container::Style {
-    move |theme| {
-        if on { surface(theme.colors().accent, 1.5) } else { container::Style::default() }
-    }
 }
 
 pub fn sidebar(theme: &Theme) -> container::Style {
@@ -41,12 +40,18 @@ pub fn card(theme: &Theme) -> container::Style {
 
 /// Inset surface inside a panel.
 pub fn well(theme: &Theme) -> container::Style {
-    surface(theme.colors().background, theme.metrics().control_radius)
+    container::Style {
+        border: outline(theme, theme.metrics().control_radius),
+        ..surface(theme.colors().background, 0.0)
+    }
 }
 
 /// Inset surface directly on the page.
 pub fn tray(theme: &Theme) -> container::Style {
-    surface(theme.colors().card, theme.metrics().control_radius)
+    container::Style {
+        border: outline(theme, theme.metrics().control_radius),
+        ..surface(theme.colors().card, 0.0)
+    }
 }
 
 pub fn divider(theme: &Theme) -> container::Style {
@@ -58,7 +63,13 @@ pub fn disc(on: bool, size: f32) -> impl Fn(&Theme) -> container::Style {
         let c = theme.colors();
         // Square themes get square discs.
         let radius = if theme.metrics().control_radius == 0.0 { 0.0 } else { size / 2.0 };
-        surface(if on { c.accent } else { c.track }, radius)
+        match (theme.quiet(), on) {
+            (false, _) => surface(if on { c.accent } else { c.track }, radius),
+            (true, true) => surface(c.track, radius),
+            (true, false) => {
+                container::Style { border: outline(theme, radius), ..container::Style::default() }
+            }
+        }
     }
 }
 
@@ -92,7 +103,10 @@ pub fn radio(on: bool) -> impl Fn(&Theme) -> container::Style {
         container::Style {
             border: Border {
                 color: if on { c.accent } else { c.text_mute },
-                width: if on { 6.0 } else { 2.0 },
+                width: match on {
+                    true => 6.0,
+                    false => 1.5,
+                },
                 radius: if square { 0.0 } else { 10.0 }.into(),
             },
             ..container::Style::default()

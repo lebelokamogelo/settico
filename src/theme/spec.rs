@@ -168,6 +168,8 @@ pub struct Fonts {
 pub struct LayoutFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rail_labels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<bool>,
 }
 
 /// A theme as written on disk.
@@ -208,6 +210,9 @@ pub struct Spec {
     pub fonts: Fonts,
     pub metrics: Metrics,
     pub rail_labels: bool,
+    /// Icons, menus and main buttons without the accent, and lines around
+    /// controls.
+    pub quiet: bool,
     pub icons: BTreeMap<String, PathBuf>,
 }
 
@@ -224,6 +229,9 @@ impl Spec {
         }
         if let Some(value) = file.layout.rail_labels {
             self.rail_labels = value;
+        }
+        if let Some(value) = file.layout.quiet {
+            self.quiet = value;
         }
         if let Some(dir) = path.as_deref().and_then(std::path::Path::parent) {
             for (name, svg) in &file.icons {
@@ -260,6 +268,7 @@ impl Spec {
             metrics: MetricFile::diff(&base.metrics, &self.metrics),
             layout: LayoutFile {
                 rail_labels: (self.rail_labels != base.rail_labels).then_some(self.rail_labels),
+                quiet: (self.quiet != base.quiet).then_some(self.quiet),
             },
             icons: self
                 .icons
