@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use iced::widget::{button, column, container, row, space};
 use iced::{Center, Fill, Length, Subscription, Task};
@@ -7,7 +7,7 @@ use iced::{Center, Fill, Length, Subscription, Task};
 use super::{Effect, Id, Panel, Request, SETTLE, Section, Watch, follow, quietly};
 use crate::icon::Icon;
 use crate::sys::levels::Source;
-use crate::sys::{self, audio, desktop, network, packages, power, probe, services, storage};
+use crate::sys::{self, audio, desktop, network, packages, power, probe, storage};
 use crate::theme::style::{self, Tone};
 use crate::ui::busy::Wait;
 use crate::ui::{Element, Throttle, Ui, chart};
@@ -30,7 +30,7 @@ pub enum Tile {
     Firewall,
     Dnd,
     NightLight,
-    KeepAwake,
+    Vpn,
     Scheduler,
     Dark,
     Mute,
@@ -44,7 +44,7 @@ impl Tile {
         Tile::Firewall,
         Tile::Dnd,
         Tile::NightLight,
-        Tile::KeepAwake,
+        Tile::Vpn,
         Tile::Scheduler,
         Tile::Dark,
         Tile::Mute,
@@ -58,7 +58,7 @@ impl Tile {
             Tile::Firewall => "firewall",
             Tile::Dnd => "dnd",
             Tile::NightLight => "night-light",
-            Tile::KeepAwake => "keep-awake",
+            Tile::Vpn => "vpn",
             Tile::Scheduler => "scheduler",
             Tile::Dark => "dark",
             Tile::Mute => "mute",
@@ -73,7 +73,7 @@ impl Tile {
             Tile::Firewall => "Firewall",
             Tile::Dnd => "Do not disturb",
             Tile::NightLight => "Night light",
-            Tile::KeepAwake => "Keep awake",
+            Tile::Vpn => "VPN",
             Tile::Scheduler => "Scheduler",
             Tile::Dark => "Dark mode",
             Tile::Mute => "Mute",
@@ -88,7 +88,7 @@ impl Tile {
             Self::Firewall => Id::Firewall,
             Self::Dnd => Id::Notifications,
             Self::NightLight => Id::Displays,
-            Self::KeepAwake => Id::Idle,
+            Self::Vpn => Id::Vpn,
             Self::Scheduler => Id::Scheduler,
             Self::Dark => Id::Appearance,
             Self::Mute => Id::Sound,
@@ -103,7 +103,7 @@ impl Tile {
             Tile::Firewall => Icon::Shield,
             Tile::Dnd => Icon::Dnd,
             Tile::NightLight => Icon::Moon,
-            Tile::KeepAwake => Icon::Eye,
+            Tile::Vpn => Icon::Vpn,
             Tile::Scheduler => Icon::Chip,
             Tile::Dark => Icon::Contrast,
             Tile::Mute => Icon::Muted,
@@ -121,7 +121,6 @@ pub struct Snapshot {
     ufw_installed: bool,
     dnd: Option<bool>,
     night_light: Option<bool>,
-    idle_active: Option<bool>,
     scheduler: packages::Scheduler,
     look: desktop::Look,
     brightness: Option<f32>,
@@ -132,17 +131,12 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
     root: Option<storage::Volume>,
-    last_check: Option<SystemTime>,
     machine: probe::Machine,
     topology: probe::Topology,
 }
 
 async fn snapshot() -> Snapshot {
-    let (
-        (network, bluetooth, profiles, dnd),
-        (scheduler, look, brightness, audio),
-        (idle_active, night_light),
-    ) = tokio::join!(
+    let ((network, bluetooth, profiles, dnd), (scheduler, look, brightness, audio), night_light) = tokio::join!(
         async {
             tokio::join!(
                 network::load(),
@@ -154,7 +148,7 @@ async fn snapshot() -> Snapshot {
         async {
             tokio::join!(packages::scheduler(), desktop::look(), power::brightness(), audio::load())
         },
-        async { tokio::join!(services::idle_active(), night_light(),) },
+        night_light(),
     );
     let ufw = sys::ufw::load();
     Snapshot {
@@ -165,7 +159,6 @@ async fn snapshot() -> Snapshot {
         ufw_installed: ufw.installed,
         dnd,
         night_light,
-        idle_active,
         scheduler,
         look,
         brightness,
@@ -177,7 +170,6 @@ async fn facts() -> Facts {
     let disks = storage::disks().await;
     Facts {
         root: disks.ok().and_then(|disks| storage::root(&disks).cloned()),
-        last_check: packages::last_check(),
         machine: probe::identity(),
         topology: probe::topology(),
     }
@@ -202,8 +194,6 @@ pub enum Level {
 pub struct State {
     snapshot: Option<Snapshot>,
     facts: Option<Facts>,
-    /// Known last, since pacman has to read every database for it.
-    updates: Option<sys::Result<usize>>,
     sample: probe::Sample,
     load: f32,
     clock: VecDeque<f32>,
@@ -226,7 +216,6 @@ pub struct State {
 pub enum Message {
     Loaded(Box<Snapshot>),
     Facts(Box<Facts>),
-    Updates(sys::Result<usize>),
     Storage(Option<storage::Volume>),
     Sampled(Box<(probe::Sample, Option<power::Battery>)>),
     Search(String),
@@ -333,9 +322,25 @@ impl State {
                 Some(false) => Effect::run(sys::night::start()),
                 None => Effect::session(packages::install(&["hyprsunset"])),
             },
-            Tile::KeepAwake => s.idle_active.map_or_else(Effect::none, |on| {
-                Effect::change(services::set_active(services::Scope::User, "hypridle.service", !on))
-            }),
+            Tile::Vpn => {
+                let saved: Vec<_> = s.vpns().collect();
+                match (saved.iter().find(|vpn| vpn.active), saved.as_slice()) {
+                    (Some(vpn), _) => {
+                        let change = sys::Change::new(network::down(&vpn.uuid));
+                        // Connecting again may need the password.
+                        Effect::change(if vpn.kind == "wireguard" {
+                            change.undo(network::up(&vpn.uuid))
+                        } else {
+                            change
+                        })
+                    }
+                    (None, [vpn]) if vpn.kind == "wireguard" => Effect::change(
+                        sys::Change::new(network::up(&vpn.uuid)).undo(network::down(&vpn.uuid)),
+                    ),
+                    // There is one to choose, a password to enter or a file to add.
+                    _ => Effect::request(Request::Open(Id::Vpn)),
+                }
+            }
             Tile::Scheduler => Effect::request(Request::Open(Id::Scheduler)),
             Tile::Dark => Effect::change(desktop::set_dark(&s.look, !s.look.dark)),
             Tile::Mute => match s.audio.as_ref().and_then(audio::Audio::output) {
@@ -374,9 +379,10 @@ impl State {
             ),
             Tile::Dnd => s.dnd.map_or(missing("Unavailable"), on_off),
             Tile::NightLight => s.night_light.map_or(missing("Not installed"), on_off),
-            Tile::KeepAwake => {
-                s.idle_active.map_or_else(|| missing("Unavailable"), |on| on_off(!on))
-            }
+            Tile::Vpn if s.network.is_none() => missing("Unavailable"),
+            Tile::Vpn if s.vpns().any(|vpn| vpn.active) => (true, "Connected".to_owned()),
+            Tile::Vpn if s.vpns().next().is_some() => missing("Not connected"),
+            Tile::Vpn => missing("Not set up"),
             Tile::Scheduler => match &s.scheduler.running {
                 Some((name, _)) => (true, name.clone()),
                 None => missing("Kernel default"),
@@ -398,15 +404,11 @@ impl State {
             _ => ui.icon(tile.icon(), tone),
         };
         let compact = ui.content < 460.0;
-        let diameter = match (compact, ui.theme.quiet()) {
-            (true, _) => 32.0,
-            (false, true) => 36.0,
-            (false, false) => 42.0,
-        };
+        let diameter = if compact { 32.0 } else { 38.0 };
         let disc = container(mark).center(diameter).style(style::disc(on, diameter));
         let available = self.snapshot.as_ref().is_some_and(|s| match tile {
             Tile::Firewall => s.firewall.is_some(),
-            Tile::KeepAwake => s.idle_active.is_some(),
+            Tile::Vpn => s.network.is_some(),
             Tile::Wifi => s.network.as_ref().is_some_and(|n| n.wifi_present),
             _ => true,
         });
@@ -450,13 +452,15 @@ impl State {
                 Level::Brightness => Id::Displays,
                 Level::Speaker | Level::Microphone => Id::Sound,
             };
-            Some(ui.icon_slide(
+            let slide = ui.icon_slide(
                 icon,
                 percent.min(100.0),
                 drag,
                 Message::Release(level),
                 Message::Open(id),
-            ))
+            );
+            // The rows share the height of the card beside them.
+            Some(if ui.beside() { container(slide).center_y(Fill).into() } else { slide })
         })
         .collect();
         ui.group("Levels", rows)
@@ -481,64 +485,6 @@ impl State {
             Id::Scheduler,
             column![header, spark.view(ui.d(112.0)), footer].spacing(12).into(),
         )
-    }
-
-    fn notes<'a>(&self, ui: Ui<'a>, snapshot: &Snapshot, facts: &Facts) -> Element<'a, Message> {
-        let mut rows = Vec::new();
-        if let Some(battery) = &self.battery
-            && battery.health() < 0.8
-        {
-            let cycles =
-                battery.cycles.map_or(String::new(), |cycles| format!("{cycles} charge cycles"));
-            // Wear does not go away, so a dot here would never clear.
-            rows.push(ui.link(
-                Icon::BatteryHealth,
-                Tone::Mute,
-                format!("Battery holds {:.0}% of its original charge", battery.health() * 100.0),
-                cycles,
-                Message::Open(Id::Power),
-            ));
-        }
-        if let Some(root) = &facts.root
-            && root.fraction() > 0.9
-        {
-            rows.push(ui.alert(
-                Icon::DiskFull,
-                "The system disk is almost full",
-                format!("{} left", sys::bytes(root.free())),
-                Message::Open(Id::Storage),
-            ));
-        }
-        if snapshot.firewall == Some(false) {
-            rows.push(ui.alert(
-                Icon::ShieldOff,
-                "UFW is off",
-                "Review firewall settings",
-                Message::Open(Id::Firewall),
-            ));
-        }
-        let checked =
-            facts.last_check.map_or_else(|| "an unknown time ago".to_owned(), packages::ago);
-        // The row is there from the start, so that nothing moves once it is known.
-        let (tone, label) = match &self.updates {
-            None => (Tone::Mute, "Packages".to_owned()),
-            Some(Err(_)) => (Tone::Warning, "Could not read package updates".to_owned()),
-            Some(Ok(0)) => (Tone::Mute, "No updates at last check".to_owned()),
-            Some(Ok(1)) => (Tone::Accent, "1 update to install".to_owned()),
-            Some(Ok(count)) => (Tone::Accent, format!("{count} updates to install")),
-        };
-        let hint = format!("Last checked {checked}");
-        rows.push(ui.link(Icon::Package, tone, label, hint, Message::Open(Id::Updates)));
-        if snapshot.scheduler.running.is_none() && !snapshot.scheduler.available.is_empty() {
-            rows.push(ui.link(
-                Icon::Chip,
-                Tone::Mute,
-                "No sched-ext scheduler is running",
-                format!("{} are installed", snapshot.scheduler.available.len()),
-                Message::Open(Id::Scheduler),
-            ));
-        }
-        ui.group("Worth a look", rows)
     }
 
     fn results<'a>(&self, ui: Ui<'a>) -> Element<'a, Message> {
@@ -669,21 +615,12 @@ impl Panel for State {
             }
             Message::Facts(facts) => {
                 self.facts = Some(*facts);
-                // Takes far longer than everything else here, which is not to
-                // wait for it.
-                let updates = packages::cached_updates();
-                Effect::task(Task::perform(updates, |list| {
-                    Message::Updates(list.map(|items| items.len()))
-                }))
+                Effect::none()
             }
             Message::Storage(root) => {
                 if let Some(facts) = &mut self.facts {
                     facts.root = root;
                 }
-                Effect::none()
-            }
-            Message::Updates(count) => {
-                self.updates = Some(count);
                 Effect::none()
             }
             Message::Sampled(reading) => {
@@ -777,7 +714,7 @@ impl Panel for State {
             Message::Search,
         );
 
-        let (Some(snapshot), Some(facts)) = (&self.snapshot, &self.facts) else {
+        let (Some(_), Some(facts)) = (&self.snapshot, &self.facts) else {
             return ui.panel(Id::Home.title(), "", Some(search), vec![ui.loading()]);
         };
         let m = &facts.machine;
@@ -817,10 +754,20 @@ impl Panel for State {
                 self.sample.memory_used as f32 / self.sample.memory_total.max(1) as f32,
             ),
         );
-        let mut main = vec![
-            ui.grid(if ui.content < 460.0 { 160.0 } else { 220.0 }, main_width, 12.0, tiles),
-            ui.columns(self.levels(ui), self.processor(ui, facts)),
-        ];
+        let mut main =
+            vec![ui.grid(if ui.content < 460.0 { 160.0 } else { 220.0 }, main_width, 12.0, tiles)];
+        // Side by side, the levels are as high as the processor. Its width is
+        // given so that it is measured first.
+        let (levels, processor) = (self.levels(ui), self.processor(ui, facts));
+        main.push(if ui.beside() {
+            let half = (main_width - gap) / 2.0;
+            row![container(levels).width(Fill), container(processor).width(half)]
+                .height(Length::Shrink)
+                .spacing(gap)
+                .into()
+        } else {
+            ui.columns(levels, processor)
+        });
         main.push(match &facts.root {
             Some(root) => {
                 let shown = format!("{} of {}", sys::bytes(root.used), sys::bytes(root.size));
@@ -836,8 +783,7 @@ impl Panel for State {
         if let Some(battery) = &self.battery {
             side.push(open_card(ui, Id::Power, battery_content(ui, battery)));
         }
-        side.push(self.notes(ui, snapshot, facts));
-        let recent = self
+        let mut recent = self
             .recent
             .iter()
             .filter(|id| !ui.config.hidden.iter().any(|s| s == id.key()))
@@ -845,6 +791,11 @@ impl Panel for State {
                 ui.link(id.icon(), Tone::Mute, id.title(), id.section().title(), Message::Open(*id))
             })
             .collect::<Vec<_>>();
+        // Beside the rest, the card keeps its place so that no gap is left there.
+        if recent.is_empty() && side_by_side {
+            let hint = ui.small("Settings you open show up here.");
+            recent.push(container(hint).padding([ui.d(12.0), 18.0]).into());
+        }
         if !recent.is_empty() {
             side.push(ui.group("Recently opened", recent));
         }
@@ -872,6 +823,10 @@ impl Panel for State {
 }
 
 impl Snapshot {
+    fn vpns(&self) -> impl Iterator<Item = &network::Connection> {
+        self.network.iter().flat_map(|n| &n.connections).filter(|connection| connection.is_vpn())
+    }
+
     fn store(&mut self, level: Level, percent: f32) {
         fn default(devices: &mut [audio::Device]) -> Option<&mut audio::Device> {
             devices.iter_mut().find(|device| device.default)
@@ -971,7 +926,7 @@ mod tests {
             Id::Firewall,
             Id::Notifications,
             Id::Displays,
-            Id::Idle,
+            Id::Vpn,
             Id::Scheduler,
             Id::Appearance,
             Id::Sound,
@@ -980,6 +935,47 @@ mod tests {
             let effect = state().update(Message::Open(tile.panel()));
             assert!(effect.change.is_none());
             assert!(matches!(effect.request,Some(Request::Open(opened)) if opened==id));
+        }
+    }
+
+    #[test]
+    fn the_vpn_tile_connects_only_where_no_password_can_be_needed() {
+        let vpn = |kind: &str, active| network::Connection {
+            uuid: format!("{kind}-{active}"),
+            name: kind.to_owned(),
+            kind: kind.to_owned(),
+            autoconnect: false,
+            active,
+        };
+        let press = |connections: Vec<network::Connection>| {
+            let mut state = state();
+            let network = network::Network { connections, ..network::Network::default() };
+            state.snapshot.as_mut().unwrap().network = Some(network);
+            let (on, words) = state.tile_state(Tile::Vpn);
+            let effect = state.update(Message::Press(Tile::Vpn));
+            let opens = matches!(effect.request, Some(Request::Open(Id::Vpn)));
+            let change = effect.change.map(|c| (c.apply.describe(), c.undo.is_some()));
+            (on, words, opens, change)
+        };
+        let wifi = vpn("802-11-wireless", true);
+        let (on, words, opens, change) = press(vec![wifi.clone()]);
+        assert_eq!((on, words.as_str(), opens, change), (false, "Not set up", true, None));
+
+        let (on, words, opens, change) = press(vec![wifi, vpn("wireguard", false)]);
+        assert_eq!((on, words.as_str(), opens), (false, "Not connected", false));
+        let (command, undo) = change.unwrap();
+        assert!(command.contains("up") && command.contains("wireguard-false") && undo);
+
+        for saved in [vec![vpn("vpn", false)], vec![vpn("vpn", false), vpn("wireguard", false)]] {
+            let (_, _, opens, change) = press(saved);
+            assert!(opens && change.is_none());
+        }
+        for (kind, undoes) in [("vpn", false), ("wireguard", true)] {
+            let (on, words, opens, change) = press(vec![vpn(kind, true), vpn("vpn", false)]);
+            assert_eq!((on, words.as_str(), opens), (true, "Connected", false));
+            let (command, undo) = change.unwrap();
+            assert!(command.contains("down") && command.contains(kind));
+            assert_eq!(undo, undoes, "{kind}");
         }
     }
 

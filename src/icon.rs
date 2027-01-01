@@ -30,7 +30,7 @@ icons! {
     WifiLow => r#"<path d="M10 16.5a3 3 0 0 1 4 0M12 19.5v.01"/><path opacity=".35" d="M3 9.5a13 13 0 0 1 18 0M6.5 13a8 8 0 0 1 11 0"/>"#,
     Ethernet => r#"<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M12 15v5M8 20h8M8 8v3M12 8v3M16 8v3"/>"#,
     Bluetooth => r#"<path d="m7 8 10 8-5 4V4l5 4-10 8"/>"#,
-    Vpn => r#"<circle cx="8" cy="14" r="4"/><path d="m11 11 8-7M16 7l2.5 2.5"/>"#,
+    Vpn => r#"<path d="M12 3.5 19 6v5.5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2.2 2.2 4-4.2"/>"#,
     Hotspot => r#"<circle cx="12" cy="13" r="2"/><path d="M8.2 16.8a5.4 5.4 0 1 1 7.6 0M5.2 19.5a9.5 9.5 0 1 1 13.6 0"/>"#,
     Monitor => r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/>"#,
     Windows => r#"<rect x="3.5" y="4" width="8" height="16" rx="2"/><rect x="14.5" y="4" width="6" height="7" rx="2"/><rect x="14.5" y="14" width="6" height="6" rx="2"/>"#,

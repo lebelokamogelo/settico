@@ -26,14 +26,14 @@ sections = ["home", "connect", "devices", "desktop", "cachyos", "system"]
 hidden = ["printers"]
 
 # Quick controls on Home, in order.
-tiles = ["wifi", "bluetooth", "power", "firewall", "dnd", "night-light", "keep-awake", "scheduler"]
+tiles = ["wifi", "bluetooth", "power", "firewall", "dnd", "night-light", "vpn", "scheduler"]
 
 # The bar with the last command and Undo. Errors are always shown.
 receipt = true
 ```
 
 Panel names are printed by `settico --list`. The available tiles are
-`wifi`, `bluetooth`, `power`, `firewall`, `dnd`, `night-light`, `keep-awake`,
+`wifi`, `bluetooth`, `power`, `firewall`, `dnd`, `night-light`, `vpn`,
 `scheduler`, `dark` and `mute`.
 
 ## Keyboard

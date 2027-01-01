@@ -47,7 +47,7 @@ impl Default for Config {
                 "firewall",
                 "dnd",
                 "night-light",
-                "keep-awake",
+                "vpn",
                 "scheduler",
             ]),
             receipt: true,
@@ -62,10 +62,20 @@ fn path() -> PathBuf {
 impl Config {
     /// Loads the file, falling back to defaults when it is missing or broken.
     pub fn load() -> Self {
-        std::fs::read_to_string(path())
-            .ok()
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default()
+        std::fs::read_to_string(path()).ok().and_then(|text| Self::read(&text)).unwrap_or_default()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let mut config: Self = toml::from_str(text).ok()?;
+        // VPN took the place of this tile.
+        if let Some(at) = config.tiles.iter().position(|tile| tile == "keep-awake") {
+            if config.tiles.iter().any(|tile| tile == "vpn") {
+                config.tiles.remove(at);
+            } else {
+                "vpn".clone_into(&mut config.tiles[at]);
+            }
+        }
+        Some(config)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -93,6 +103,18 @@ mod tests {
         let config: Config = toml::from_str("theme = \"glass\"\nfrom_the_future = 1\n").unwrap();
         assert_eq!(config.theme, "glass");
         assert_eq!(config.tiles, Config::default().tiles);
+    }
+
+    #[test]
+    fn vpn_takes_the_place_of_keep_awake() {
+        for (before, after) in [
+            (r#"["wifi", "keep-awake", "dnd"]"#, ["wifi", "vpn", "dnd"].as_slice()),
+            (r#"["vpn", "keep-awake", "dnd"]"#, &["vpn", "dnd"]),
+            (r#"["wifi"]"#, &["wifi"]),
+        ] {
+            let config = Config::read(&format!("tiles = {before}")).unwrap();
+            assert_eq!(config.tiles, after);
+        }
     }
 
     #[test]

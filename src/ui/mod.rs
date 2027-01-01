@@ -579,36 +579,8 @@ impl<'a> Ui<'a> {
         hint: impl IntoFragment<'a>,
         on_press: M,
     ) -> Element<'a, M> {
-        self.leading(icon, tone, label, hint, None, on_press)
-    }
-
-    /// A link to something that needs attention.
-    ///
-    /// The icon says what it is about and stays in the colour of its neighbours.
-    /// A dot marks the urgency, so a list of notes reads as one set.
-    pub fn alert<M: Clone + 'a>(
-        self,
-        icon: Icon,
-        label: impl IntoFragment<'a>,
-        hint: impl IntoFragment<'a>,
-        on_press: M,
-    ) -> Element<'a, M> {
-        let dot = container(space()).width(8).height(8).style(style::meter(Some(Tone::Warning)));
-        self.leading(icon, Tone::Mute, label, hint, Some(dot.into()), on_press)
-    }
-
-    fn leading<M: Clone + 'a>(
-        self,
-        icon: Icon,
-        tone: Tone,
-        label: impl IntoFragment<'a>,
-        hint: impl IntoFragment<'a>,
-        mark: Option<Element<'a, M>>,
-        on_press: M,
-    ) -> Element<'a, M> {
-        let content = row![self.icon(icon, tone), self.labels(label, hint)]
-            .push(mark)
-            .push(self.icon(Icon::ChevronRight, Tone::Mute))
+        let chevron = self.icon(Icon::ChevronRight, Tone::Mute);
+        let content = row![self.icon(icon, tone), self.labels(label, hint), chevron]
             .spacing(14)
             .align_y(Center);
         button(content)
@@ -764,7 +736,7 @@ impl<'a> Ui<'a> {
         right: impl Into<Element<'a, M>>,
     ) -> Element<'a, M> {
         let gap = self.metrics().gap;
-        if self.content < 760.0 {
+        if !self.beside() {
             return column![left.into(), right.into()].spacing(gap).into();
         }
         row![
@@ -773,6 +745,11 @@ impl<'a> Ui<'a> {
         ]
         .spacing(gap)
         .into()
+    }
+
+    /// Whether two columns fit beside each other.
+    pub fn beside(self) -> bool {
+        self.content >= 760.0
     }
 
     pub fn stack<M: 'a>(self, children: Vec<Element<'a, M>>) -> Element<'a, M> {
