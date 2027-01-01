@@ -401,17 +401,10 @@ impl<'a> Ui<'a> {
                     .style(style::ghost)
                     .on_press(open.clone()),
                 self.slider(0.0..=100.0, 1.0, percent, on_change, on_release),
-                button(
-                    row![
-                        self.reading(format!("{percent:.0}%")),
-                        self.sized_icon(Icon::ChevronRight, Tone::Mute, 14.0)
-                    ]
-                    .align_y(Center)
-                    .spacing(3)
-                )
-                .padding(4)
-                .style(style::ghost)
-                .on_press(open),
+                button(self.reading(format!("{percent:.0}%")))
+                    .padding(4)
+                    .style(style::ghost)
+                    .on_press(open),
             ]
             .spacing(8),
         )

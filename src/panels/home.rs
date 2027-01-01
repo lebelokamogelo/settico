@@ -246,7 +246,7 @@ impl State {
         if id != Id::Home {
             self.recent.retain(|item| *item != id);
             self.recent.insert(0, id);
-            self.recent.truncate(4);
+            self.recent.truncate(5);
         }
     }
 
@@ -421,16 +421,12 @@ impl State {
             .padding([ui.d(12.0), if compact { 5.0 } else { 10.0 }])
             .style(style::row)
             .on_press_maybe((available && wait.is_none()).then_some(message));
-        let open = button(
-            row![labels.width(Fill), ui.sized_icon(Icon::ChevronRight, Tone::Mute, 16.0)]
-                .spacing(4)
-                .align_y(Center),
-        )
-        .padding([ui.d(14.0), 8.0])
-        .width(Fill)
-        .clip(true)
-        .style(style::row)
-        .on_press(Message::Open(tile.panel()));
+        let open = button(labels)
+            .padding([ui.d(14.0), 8.0])
+            .width(Fill)
+            .clip(true)
+            .style(style::row)
+            .on_press(Message::Open(tile.panel()));
         container(row![quick, open].align_y(Center))
             .style(style::card)
             .clip(true)
@@ -483,7 +479,7 @@ impl State {
         open_card(
             ui,
             Id::Scheduler,
-            column![header, spark.view(ui.d(112.0)), footer].spacing(12).into(),
+            column![header, spark.view(ui.d(125.0)), footer].spacing(12).into(),
         )
     }
 
@@ -853,10 +849,7 @@ fn sample() -> Task<Message> {
 }
 
 fn open_card<'a>(ui: Ui<'a>, id: Id, body: Element<'a, Message>) -> Element<'a, Message> {
-    let link =
-        row![ui.small(id.title()).width(Fill), ui.sized_icon(Icon::ChevronRight, Tone::Mute, 16.0)]
-            .align_y(Center);
-    button(column![body, link].spacing(12))
+    button(column![body, ui.small(id.title())].spacing(12))
         .width(Fill)
         .padding(18)
         .style(style::tile)

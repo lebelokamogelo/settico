@@ -1748,7 +1748,7 @@ mod tests {
                 let _ = tokio::time::timeout(Duration::from_secs(8), drive(app, task)).await;
             });
         };
-        for id in [Id::Storage, Id::Sound, Id::Theme, Id::Network] {
+        for id in [Id::Displays, Id::Storage, Id::Sound, Id::Theme, Id::Network] {
             app.panels.home.remember(id);
         }
         for id in Id::ALL.iter().copied().filter(wanted) {
